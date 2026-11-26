@@ -27,6 +27,33 @@
   background: radial-gradient(circle at 50% 42%, #f4f5f7 0%, #e6e8ec 72%, #dcdfe5 100%);
 }
 
+@media print {
+  @page {
+    margin: 2mm;
+  }
+
+  body.printing-thermal * {
+    visibility: hidden;
+  }
+
+  body.printing-thermal #thermal-print-area,
+  body.printing-thermal #thermal-print-area * {
+    visibility: visible;
+  }
+
+  body.printing-thermal #thermal-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    margin: 0 !important;
+    padding: 4px !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

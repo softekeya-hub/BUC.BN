@@ -2,12 +2,15 @@ import { useState } from 'react';
 import { Menu, ShoppingBag, X } from 'lucide-react';
 import { formatKes } from '../data/schools';
 
+export type AppRoute = '/' | '/pos' | '/admin/etims';
+
 interface HeaderProps {
   cartCount: number;
   cartTotalKes: number;
   onOpenCart: () => void;
   onOpenSizeGuide: () => void;
   onOpenLedger: () => void;
+  onNavigateRoute: (route: AppRoute, hash?: string) => void;
 }
 
 export function Header({
@@ -16,6 +19,7 @@ export function Header({
   onOpenCart,
   onOpenSizeGuide,
   onOpenLedger,
+  onNavigateRoute,
 }: HeaderProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -29,7 +33,7 @@ export function Header({
             8:00 AM – 6:30 PM
           </p>
           <p className="font-mono text-[11px] text-amber-300 tabular-nums whitespace-nowrap">
-            2-Hr Store Pickup · +254 703 919406
+            M-Pesa Paybill 222111 · Acc 446699 · +254 703 919406
           </p>
         </div>
       </div>
@@ -39,6 +43,10 @@ export function Header({
           {/* Zone 1: Single-line Brand Wordmark */}
           <a
             href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigateRoute('/', '#top');
+            }}
             className="flex items-center gap-3 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0B1B42]"
           >
             <img
@@ -52,16 +60,24 @@ export function Header({
             </span>
           </a>
 
-          {/* Zone 2: 5 Single-Line Text Navigation Links */}
+          {/* Zone 2: 5 Single-Line Text Navigation Links (Buyers Only) */}
           <nav className="hidden items-center gap-7 text-sm font-medium text-slate-600 lg:flex">
             <a
               href="#schools"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigateRoute('/', '#schools');
+              }}
               className="whitespace-nowrap shrink-0 transition-colors duration-150 hover:text-[#0B1B42] hover:underline hover:underline-offset-4"
             >
               Schools
             </a>
             <a
               href="#uniform-angles"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigateRoute('/', '#uniform-angles');
+              }}
               className="whitespace-nowrap shrink-0 transition-colors duration-150 hover:text-[#0B1B42] hover:underline hover:underline-offset-4"
             >
               3-Angle Preview
@@ -82,6 +98,10 @@ export function Header({
             </button>
             <a
               href="#visit-store"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigateRoute('/', '#visit-store');
+              }}
               className="whitespace-nowrap shrink-0 transition-colors duration-150 hover:text-[#0B1B42] hover:underline hover:underline-offset-4"
             >
               Visit Store
@@ -121,14 +141,22 @@ export function Header({
             <div className="flex flex-col gap-1 text-sm font-medium text-slate-700">
               <a
                 href="#schools"
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={(e) => {
+                  e.preventDefault();
+                  setMobileMenuOpen(false);
+                  onNavigateRoute('/', '#schools');
+                }}
                 className="rounded-lg px-3 py-2.5 hover:bg-slate-50"
               >
                 Schools Directory (30)
               </a>
               <a
                 href="#uniform-angles"
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={(e) => {
+                  e.preventDefault();
+                  setMobileMenuOpen(false);
+                  onNavigateRoute('/', '#uniform-angles');
+                }}
                 className="rounded-lg px-3 py-2.5 hover:bg-slate-50"
               >
                 3-Angle Uniform Preview
@@ -155,7 +183,11 @@ export function Header({
               </button>
               <a
                 href="#visit-store"
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={(e) => {
+                  e.preventDefault();
+                  setMobileMenuOpen(false);
+                  onNavigateRoute('/', '#visit-store');
+                }}
                 className="rounded-lg px-3 py-2.5 hover:bg-slate-50"
               >
                 Visit Banana Hill Store

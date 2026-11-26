@@ -294,3 +294,58 @@ export async function fetchUserFirestoreTransactions(): Promise<MpesaTransaction
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
+
+export async function syncFiscalSaleToFirestore(sale: {
+  saleId: string;
+  receiptNumber: string;
+  source: 'ONLINE' | 'POS_WALKIN';
+  userId: string;
+  cashierName: string;
+  customerName: string;
+  customerPhone?: string;
+  customerKraPin?: string;
+  paymentMethod: 'CASH' | 'MPESA' | 'CARD' | 'SPLIT' | 'WHATSAPP';
+  paymentRef?: string;
+  taxableAmountKes: number;
+  vatAmountKes: number;
+  totalAmountKes: number;
+  etimsStatus: 'SYNCED' | 'PENDING_ETIMS_SYNC' | 'FAILED';
+  kraControlUnitInvoiceNumber?: string;
+  itemsSummary: string;
+}): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || user.email !== SHOP_ADMIN_EMAIL) {
+    return false;
+  }
+
+  const cleanSaleId = sale.saleId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const cleanUserId = (sale.userId || user.uid).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const path = `fiscal_sales/${cleanSaleId}`;
+
+  try {
+    await setDoc(doc(db, 'fiscal_sales', cleanSaleId), {
+      saleId: cleanSaleId,
+      receiptNumber: sale.receiptNumber.slice(0, 64),
+      source: sale.source,
+      userId: cleanUserId,
+      cashierName: sale.cashierName.slice(0, 120),
+      customerName: sale.customerName.slice(0, 120),
+      customerPhone: (sale.customerPhone || '').slice(0, 20),
+      customerKraPin: (sale.customerKraPin || '').slice(0, 20),
+      paymentMethod: sale.paymentMethod,
+      paymentRef: (sale.paymentRef || '').slice(0, 120),
+      taxableAmountKes: Math.max(0, Number(sale.taxableAmountKes || 0)),
+      vatAmountKes: Math.max(0, Number(sale.vatAmountKes || 0)),
+      totalAmountKes: Math.max(1, Number(sale.totalAmountKes || 1)),
+      etimsStatus: sale.etimsStatus,
+      cuInvoiceNumber: (sale.kraControlUnitInvoiceNumber || '').slice(0, 80),
+      itemsSummary: sale.itemsSummary.slice(0, 2000),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+

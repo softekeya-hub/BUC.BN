@@ -7,6 +7,7 @@ import {
   MessageCircle,
   Minus,
   Plus,
+  Printer,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -15,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { buildSkuCode } from '../data/inventoryUtils';
 import { formatKes } from '../data/schools';
 import {
   signInWithGooglePopup,
@@ -23,10 +25,13 @@ import {
 } from '../lib/firebase';
 import type {
   CartItem,
+  FiscalSaleRecord,
   FulfilmentMethod,
   MpesaTransactionRecord,
   PaymentMethod,
+  ShopTaxConfig,
 } from '../types/uniform';
+import { ThermalReceipt } from './ThermalReceipt';
 
 interface CartCheckoutDrawerProps {
   open: boolean;
@@ -69,6 +74,12 @@ export function CartCheckoutDrawer({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTx, setActiveTx] = useState<MpesaTransactionRecord | null>(null);
   const [cloudSynced, setCloudSynced] = useState(false);
+  const [fiscalReceipt, setFiscalReceipt] = useState<{
+    sale: FiscalSaleRecord;
+    taxConfig: ShopTaxConfig;
+  } | null>(null);
+  const [receiptModalOpen, setReceiptModalOpen] = useState(false);
+  const [loadingReceipt, setLoadingReceipt] = useState(false);
 
   useEffect(() => {
     if (currentUser?.displayName && !customerName) {
@@ -116,6 +127,23 @@ export function CartCheckoutDrawer({
       .join(' | ');
   }, [groupedCart]);
 
+  const serializedLines = useMemo(
+    () =>
+      items.map((it) => ({
+        sku: buildSkuCode(it.schoolId, it.gender, it.itemId, it.size),
+        schoolId: it.schoolId,
+        schoolName: it.schoolName,
+        gender: it.gender,
+        itemId: it.itemId,
+        itemName: it.itemName,
+        category: it.category,
+        size: it.size,
+        quantity: it.quantity,
+        unitPriceKes: it.unitPriceKes,
+      })),
+    [items]
+  );
+
   // Poll Daraja query endpoint while M-Pesa STK Push is pending
   useEffect(() => {
     if (!activeTx || activeTx.paymentMethod !== 'mpesa' || activeTx.status !== 'PENDING') {
@@ -125,7 +153,10 @@ export function CartCheckoutDrawer({
       try {
         const res = await fetch(`/api/mpesa/query/${activeTx.checkoutRequestId}`);
         if (!res.ok) return;
-        const data = (await res.json()) as { transaction: MpesaTransactionRecord };
+        const data = (await res.json()) as {
+          transaction: MpesaTransactionRecord;
+          fiscalSale?: FiscalSaleRecord | null;
+        };
         if (data.transaction.status !== 'PENDING') {
           setActiveTx(data.transaction);
           onTransactionRecorded();
@@ -179,6 +210,7 @@ export function CartCheckoutDrawer({
     lines.push(`Subtotal: ${formatKes(subtotalKes)}`);
     lines.push(`Delivery: ${formatKes(deliveryFeeKes)}`);
     lines.push(`*Total: ${formatKes(totalKes)}*`);
+    lines.push('M-Pesa Paybill (Lipa na Family): 222111 | Account: 446699 (BRIGHT FUTURES ATTIRE LTD)');
     lines.push('Note: Confirm final garment shade & fit at Banana Hill store.');
     return lines.join('\n');
   };
@@ -215,6 +247,8 @@ export function CartCheckoutDrawer({
             deliveryArea: areaLabel,
             paymentMethod: 'whatsapp',
             itemsSummary: itemsSummaryText,
+            lines: serializedLines,
+            deliveryFeeKes,
           }),
         });
         const json = (await res.json()) as { transaction?: MpesaTransactionRecord };
@@ -265,9 +299,15 @@ export function CartCheckoutDrawer({
             deliveryArea: areaLabel,
             paymentMethod: 'card',
             itemsSummary: itemsSummaryText,
+            lines: serializedLines,
+            deliveryFeeKes,
           }),
         });
-        const json = (await res.json()) as { transaction?: MpesaTransactionRecord; error?: string };
+        const json = (await res.json()) as {
+          transaction?: MpesaTransactionRecord;
+          fiscalSale?: FiscalSaleRecord | null;
+          error?: string;
+        };
         if (!res.ok || !json.transaction) {
           setErrorMsg(json.error || 'Card checkout failed.');
           return;
@@ -320,6 +360,8 @@ export function CartCheckoutDrawer({
           fulfilmentMethod: fulfilment,
           deliveryArea: areaLabel,
           itemsSummary: itemsSummaryText,
+          lines: serializedLines,
+          deliveryFeeKes,
           accountReference: groupedCart[0]?.[1].schoolName.slice(0, 18) || orderId,
         }),
       });
@@ -421,6 +463,33 @@ export function CartCheckoutDrawer({
     }
   };
 
+  const handleOpenFiscalReceipt = async () => {
+    if (!activeTx) return;
+    if (fiscalReceipt && fiscalReceipt.sale.linkedOrderId === activeTx.orderId) {
+      setReceiptModalOpen(true);
+      return;
+    }
+    setLoadingReceipt(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`/api/receipts/order/${encodeURIComponent(activeTx.orderId)}`);
+      if (!res.ok) {
+        setErrorMsg('Fiscal receipt is still generating. Please retry in a moment.');
+        return;
+      }
+      const data = (await res.json()) as {
+        sale: FiscalSaleRecord;
+        taxConfig: ShopTaxConfig;
+      };
+      setFiscalReceipt(data);
+      setReceiptModalOpen(true);
+    } catch {
+      setErrorMsg('Could not load KRA eTIMS receipt.');
+    } finally {
+      setLoadingReceipt(false);
+    }
+  };
+
   if (!open) return null;
 
   return (
@@ -429,7 +498,10 @@ export function CartCheckoutDrawer({
       aria-modal="true"
       aria-label="Shopping Cart and M-Pesa Checkout"
       className="fixed inset-0 z-50 flex justify-end bg-slate-950/70 backdrop-blur-xs"
-      onClick={onClose}
+      onClick={() => {
+        setReceiptModalOpen(false);
+        onClose();
+      }}
     >
       <div
         className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl"
@@ -449,6 +521,8 @@ export function CartCheckoutDrawer({
             type="button"
             onClick={() => {
               setActiveTx(null);
+              setFiscalReceipt(null);
+              setReceiptModalOpen(false);
               onClose();
             }}
             aria-label="Close cart drawer"
@@ -592,9 +666,28 @@ export function CartCheckoutDrawer({
                 </p>
               )}
 
+              {activeTx.status === 'COMPLETED' && (
+                <button
+                  type="button"
+                  disabled={loadingReceipt}
+                  onClick={handleOpenFiscalReceipt}
+                  className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-3 text-xs font-bold text-[#0B1B42] transition-colors hover:bg-amber-300 disabled:opacity-60"
+                >
+                  <Printer className="h-4 w-4" />
+                  <span>
+                    {loadingReceipt
+                      ? 'Loading eTIMS Receipt...'
+                      : 'Print / Save PDF KRA eTIMS Receipt'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => setActiveTx(null)}
+                onClick={() => {
+                  setActiveTx(null);
+                  setFiscalReceipt(null);
+                }}
                 className="w-full cursor-pointer rounded-lg border border-slate-200 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Back to Shopping Bag
@@ -841,6 +934,29 @@ export function CartCheckoutDrawer({
                   </label>
                 </div>
 
+                {paymentMethod === 'mpesa' && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-display font-bold text-emerald-950">
+                        Lipa na Family · M-Pesa Paybill
+                      </span>
+                      <span className="font-mono text-[11px] font-semibold text-emerald-800">
+                        BRIGHT FUTURES ATTIRE LTD
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2 rounded-lg border border-emerald-200/80 bg-white px-3 py-2">
+                      <div>
+                        <span className="block text-[10px] text-slate-500">Paybill Number</span>
+                        <span className="font-mono text-sm font-bold text-[#0B1B42]">222111</span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-slate-500">Account Number</span>
+                        <span className="font-mono text-sm font-bold text-[#0B1B42]">446699</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {errorMsg && (
                   <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
                     {errorMsg}
@@ -904,6 +1020,15 @@ export function CartCheckoutDrawer({
           </div>
         )}
       </div>
+
+      {receiptModalOpen && fiscalReceipt && (
+        <ThermalReceipt
+          modal
+          sale={fiscalReceipt.sale}
+          taxConfig={fiscalReceipt.taxConfig}
+          onClose={() => setReceiptModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

@@ -13,16 +13,19 @@ import {
   X,
 } from 'lucide-react';
 import heroStudentsImg from './assets/images/hero_kenyan_students_uniform_1794777524087.jpg';
+import { AdminEtimsPage } from './components/AdminEtimsPage';
 import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
-import { Header } from './components/Header';
+import { Header, type AppRoute } from './components/Header';
+import { PosTerminalPage } from './components/PosTerminalPage';
 import { SchoolBundleBuilder } from './components/SchoolBundleBuilder';
 import { SizeGuideModal } from './components/SizeGuideModal';
+import { StaffAuthGate, type StaffSession } from './components/StaffAuthGate';
 import { StoreShowcaseSection } from './components/StoreShowcaseSection';
 import { TransactionsModal } from './components/TransactionsModal';
 import { UniformAngleViewer } from './components/UniformAngleViewer';
 import { formatKes, SCHOOLS } from './data/schools';
 import { DEPARTMENT_IMAGES, getUniformStudioImage } from './data/uniformImages';
-import { auth } from './lib/firebase';
+import { auth, SHOP_ADMIN_EMAIL } from './lib/firebase';
 import type { CartItem, School, StudentGender } from './types/uniform';
 
 type FilterPill =
@@ -59,7 +62,18 @@ interface GenderUniformCardEntry {
   kitTotalKes: number;
 }
 
+function normalizeRoute(pathname: string): AppRoute {
+  if (pathname === '/pos' || pathname.startsWith('/pos/')) return '/pos';
+  if (pathname === '/admin/etims' || pathname.startsWith('/admin/etims/')) return '/admin/etims';
+  return '/';
+}
+
 export default function App() {
+  const [route, setRoute] = useState<AppRoute>(() =>
+    normalizeRoute(typeof window !== 'undefined' ? window.location.pathname : '/')
+  );
+  const [staffSession, setStaffSession] = useState<StaffSession | null>(null);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [activeFilter, setActiveFilter] = useState<FilterPill>('All Schools');
@@ -83,6 +97,8 @@ export default function App() {
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [checkingStaffAuth, setCheckingStaffAuth] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [sizeGuideApplyPayload, setSizeGuideApplyPayload] = useState<{
     garmentSize: string;
@@ -93,13 +109,112 @@ export default function App() {
   } | null>(null);
 
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const verifiedRouteSessionRef = useRef<string | null>(null);
+  const [manualLock, setManualLock] = useState(false);
+
+  useEffect(() => {
+    const onPopState = () => {
+      verifiedRouteSessionRef.current = null;
+      setRoute(normalizeRoute(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateTo = (nextRoute: AppRoute, hash?: string) => {
+    const targetUrl = `${nextRoute}${hash || ''}`;
+    if (window.location.pathname + window.location.hash !== targetUrl) {
+      window.history.pushState({}, '', targetUrl);
+    }
+    verifiedRouteSessionRef.current = null;
+    setRoute(nextRoute);
+    if (hash && hash !== '#top') {
+      setTimeout(() => {
+        const id = hash.replace(/^#/, '');
+        document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setCurrentUser(user);
+      setAuthReady(true);
+      if (!user) {
+        verifiedRouteSessionRef.current = null;
+        setStaffSession((prev) => (prev?.staff.authMethod === 'google_firebase' ? null : prev));
+      }
     });
     return () => unsub();
   }, []);
+
+  useEffect(() => {
+    if (route !== '/pos' && route !== '/admin/etims') return;
+    if (!authReady) return;
+
+    let cancelled = false;
+
+    const verifyAccess = async () => {
+      if (staffSession) {
+        if (verifiedRouteSessionRef.current === `${route}:${staffSession.token}`) {
+          return;
+        }
+        setCheckingStaffAuth(true);
+        try {
+          const res = await fetch('/api/pos/auth/me', {
+            headers: { Authorization: `Bearer ${staffSession.token}` },
+          });
+          if (!cancelled) {
+            if (res.ok) {
+              verifiedRouteSessionRef.current = `${route}:${staffSession.token}`;
+            } else {
+              verifiedRouteSessionRef.current = null;
+              setStaffSession(null);
+            }
+          }
+        } catch {
+          if (!cancelled) {
+            verifiedRouteSessionRef.current = null;
+            setStaffSession(null);
+          }
+        } finally {
+          if (!cancelled) setCheckingStaffAuth(false);
+        }
+        return;
+      }
+
+      if (!manualLock && currentUser && currentUser.emailVerified && currentUser.email === SHOP_ADMIN_EMAIL) {
+        setCheckingStaffAuth(true);
+        try {
+          const idToken = await currentUser.getIdToken();
+          const res = await fetch('/api/pos/auth/firebase', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${idToken}` },
+          });
+          const json = (await res.json()) as {
+            token?: string;
+            staff?: StaffSession['staff'];
+          };
+          if (res.ok && json.token && json.staff && !cancelled) {
+            verifiedRouteSessionRef.current = `${route}:${json.token}`;
+            setStaffSession({ token: json.token, staff: json.staff });
+          }
+        } catch {
+          // Fall back to StaffAuthGate
+        } finally {
+          if (!cancelled) setCheckingStaffAuth(false);
+        }
+      }
+    };
+
+    verifyAccess();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [route, authReady, currentUser, staffSession, manualLock]);
 
   useEffect(() => {
     try {
@@ -280,6 +395,73 @@ export default function App() {
     setCart((prev) => prev.filter((it) => it.key !== key));
   };
 
+  if (route === '/pos' || route === '/admin/etims') {
+    if (!authReady || checkingStaffAuth) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-[#F7F8FA] px-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-slate-200">
+            <p className="font-display text-base font-semibold text-[#0B1B42]">
+              Checking Owner &amp; Staff Authorization
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Verifying current authentication state before loading terminal...
+            </p>
+          </div>
+        </div>
+      );
+    }
+
+    const handleStaffAuthenticated = (session: StaffSession) => {
+      setManualLock(false);
+      verifiedRouteSessionRef.current = `${route}:${session.token}`;
+      setStaffSession(session);
+    };
+
+    const handleStaffLogout = () => {
+      verifiedRouteSessionRef.current = null;
+      setManualLock(true);
+      setStaffSession(null);
+    };
+
+    if (!staffSession) {
+      return (
+        <StaffAuthGate
+          areaTitle={
+            route === '/pos' ? 'Banana Hill Walk-In POS Counter' : 'KRA eTIMS & Z-Report Admin'
+          }
+          areaSubtitle={
+            route === '/pos'
+              ? 'Cashier & Online Order Print Desk'
+              : 'Fiscal Compliance, VSCU Queue & Daily Reconciliation'
+          }
+          currentUser={currentUser}
+          onAuthenticated={handleStaffAuthenticated}
+          onNavigateHome={() => navigateTo('/')}
+        />
+      );
+    }
+
+    if (route === '/pos') {
+      return (
+        <PosTerminalPage
+          session={staffSession}
+          onLogout={handleStaffLogout}
+          onNavigateHome={() => navigateTo('/')}
+          onNavigateEtimsAdmin={() => navigateTo('/admin/etims')}
+        />
+      );
+    }
+
+    return (
+      <AdminEtimsPage
+        session={staffSession}
+        onLogout={handleStaffLogout}
+        onNavigateHome={() => navigateTo('/')}
+        onNavigatePos={() => navigateTo('/pos')}
+      />
+    );
+  }
+
   return (
     <div id="top" className="min-h-screen bg-white text-slate-900">
       <Header
@@ -288,6 +470,7 @@ export default function App() {
         onOpenCart={() => setCartOpen(true)}
         onOpenSizeGuide={() => setSizeGuideOpen(true)}
         onOpenLedger={() => setLedgerOpen(true)}
+        onNavigateRoute={navigateTo}
       />
 
       <main>
@@ -970,6 +1153,9 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-5 text-xs">
+            <span className="font-mono text-slate-300">
+              Paybill 222111 · Acc 446699 (Bright Futures Attire Ltd)
+            </span>
             <a href="tel:+254703919406" className="font-mono hover:text-white">
               +254 703 919406 (Tom Njenga Mwangi)
             </a>
@@ -981,7 +1167,7 @@ export default function App() {
               onClick={() => setLedgerOpen(true)}
               className="cursor-pointer font-semibold text-amber-300 hover:underline"
             >
-              M-Pesa Transaction Ledger
+              M-Pesa Ledger
             </button>
           </div>
         </div>

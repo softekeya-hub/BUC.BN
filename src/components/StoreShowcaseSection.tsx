@@ -1,4 +1,4 @@
-import { Clock, MapPin, MessageCircle, Phone } from 'lucide-react';
+import { Clock, MapPin, MessageCircle, Phone, Smartphone } from 'lucide-react';
 import primaryStudentsImg from '../assets/images/students_primary_smiling_1794777524524.jpg';
 
 export function StoreShowcaseSection() {
@@ -123,6 +123,25 @@ export function StoreShowcaseSection() {
                       >
                         0721 476 461 (Alternative Desk)
                       </a>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3 py-4">
+                  <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                  <div>
+                    <p className="font-semibold text-slate-900">
+                      Lipa na Family · M-Pesa Paybill
+                    </p>
+                    <div className="mt-1 grid grid-cols-2 gap-x-4 gap-y-0.5 font-mono text-xs text-slate-800">
+                      <span>Paybill No:</span>
+                      <span className="font-bold text-[#0B1B42]">222111</span>
+                      <span>Account No:</span>
+                      <span className="font-bold text-[#0B1B42]">446699</span>
+                      <span>Business:</span>
+                      <span className="font-sans font-semibold text-slate-900">
+                        BRIGHT FUTURES ATTIRE LTD
+                      </span>
                     </div>
                   </div>
                 </div>

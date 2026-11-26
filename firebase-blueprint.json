@@ -223,6 +223,142 @@
         "updatedAt"
       ]
     },
+    "FiscalSale": {
+      "title": "FiscalSale",
+      "description": "Unified Online and Walk-In POS fiscalized sale record with KRA eTIMS metadata.",
+      "type": "object",
+      "properties": {
+        "saleId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "receiptNumber": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "source": {
+          "type": "string",
+          "enum": ["ONLINE", "POS_WALKIN"],
+          "maxLength": 20
+        },
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "cashierName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "customerKraPin": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["CASH", "MPESA", "CARD", "SPLIT", "WHATSAPP"],
+          "maxLength": 20
+        },
+        "paymentRef": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "taxableAmountKes": {
+          "type": "number"
+        },
+        "vatAmountKes": {
+          "type": "number"
+        },
+        "totalAmountKes": {
+          "type": "number"
+        },
+        "etimsStatus": {
+          "type": "string",
+          "enum": ["SYNCED", "PENDING_ETIMS_SYNC", "FAILED"],
+          "maxLength": 30
+        },
+        "cuInvoiceNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "itemsSummary": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "saleId",
+        "receiptNumber",
+        "source",
+        "userId",
+        "cashierName",
+        "customerName",
+        "paymentMethod",
+        "taxableAmountKes",
+        "vatAmountKes",
+        "totalAmountKes",
+        "etimsStatus",
+        "itemsSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryRecord": {
+      "title": "InventoryRecord",
+      "description": "Shared SKU stock record synchronized across Online Storefront and Walk-In POS.",
+      "type": "object",
+      "properties": {
+        "sku": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "schoolId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "itemName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "size": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "stockQty": {
+          "type": "number"
+        },
+        "unitPriceKes": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sku", "barcode", "schoolId", "itemName", "size", "stockQty", "unitPriceKes", "updatedAt"]
+    },
     "AdminUser": {
       "title": "AdminUser",
       "description": "Shop administrator role record.",
@@ -268,6 +404,18 @@
         "$ref": "#/entities/MpesaTransaction"
       },
       "description": "M-Pesa STK Push and callback transaction logs linked to orderId and userId."
+    },
+    "/fiscal_sales/{saleId}": {
+      "schema": {
+        "$ref": "#/entities/FiscalSale"
+      },
+      "description": "Unified Online and Walk-In POS sales fiscalized with KRA eTIMS."
+    },
+    "/inventory/{sku}": {
+      "schema": {
+        "$ref": "#/entities/InventoryRecord"
+      },
+      "description": "Shared uniform SKU stock quantities for Online and Walk-In POS channels."
     },
     "/admins/{adminId}": {
       "schema": {

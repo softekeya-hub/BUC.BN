@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Database, LogIn, LogOut, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { Database, LogIn, LogOut, Printer, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { formatKes } from '../data/schools';
 import {
@@ -8,7 +8,8 @@ import {
   signInWithGooglePopup,
   signOutUser,
 } from '../lib/firebase';
-import type { MpesaTransactionRecord } from '../types/uniform';
+import type { FiscalSaleRecord, MpesaTransactionRecord, ShopTaxConfig } from '../types/uniform';
+import { ThermalReceipt } from './ThermalReceipt';
 
 interface TransactionsModalProps {
   open: boolean;
@@ -25,6 +26,11 @@ export function TransactionsModal({
   const [cloudRows, setCloudRows] = useState<MpesaTransactionRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<'server' | 'firestore'>('server');
+  const [receiptPreview, setReceiptPreview] = useState<{
+    sale: FiscalSaleRecord;
+    taxConfig: ShopTaxConfig;
+  } | null>(null);
+  const [loadingOrderId, setLoadingOrderId] = useState<string | null>(null);
 
   const loadLedger = async () => {
     setLoading(true);
@@ -50,6 +56,21 @@ export function TransactionsModal({
       loadLedger();
     }
   }, [open, currentUser]);
+
+  const handleOpenReceipt = async (orderId: string) => {
+    setLoadingOrderId(orderId);
+    try {
+      const res = await fetch(`/api/receipts/order/${encodeURIComponent(orderId)}`);
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        sale: FiscalSaleRecord;
+        taxConfig: ShopTaxConfig;
+      };
+      setReceiptPreview(json);
+    } finally {
+      setLoadingOrderId(null);
+    }
+  };
 
   if (!open) return null;
 
@@ -198,6 +219,7 @@ export function TransactionsModal({
                     <th className="px-3.5 py-2.5 font-semibold">Amount</th>
                     <th className="px-3.5 py-2.5 font-semibold">Status</th>
                     <th className="px-3.5 py-2.5 font-semibold">CheckoutRequestID</th>
+                    <th className="px-3.5 py-2.5 font-semibold text-right">eTIMS Receipt</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -241,6 +263,23 @@ export function TransactionsModal({
                       <td className="px-3.5 py-3 font-mono text-[11px] text-slate-600">
                         {tx.checkoutRequestId}
                       </td>
+                      <td className="px-3.5 py-3 text-right">
+                        {tx.status === 'COMPLETED' ? (
+                          <button
+                            type="button"
+                            disabled={loadingOrderId === tx.orderId}
+                            onClick={() => handleOpenReceipt(tx.orderId)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[#0B1B42] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#162C63] disabled:opacity-60"
+                          >
+                            <Printer className="h-3 w-3 text-amber-300" />
+                            <span>
+                              {loadingOrderId === tx.orderId ? 'Loading...' : 'Receipt'}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">—</span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -249,6 +288,15 @@ export function TransactionsModal({
           )}
         </div>
       </div>
+
+      {receiptPreview && (
+        <ThermalReceipt
+          modal
+          sale={receiptPreview.sale}
+          taxConfig={receiptPreview.taxConfig}
+          onClose={() => setReceiptPreview(null)}
+        />
+      )}
     </div>
   );
 }

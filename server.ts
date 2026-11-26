@@ -1,15 +1,51 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
+import {
+  adjustInventoryStock,
+  buildKraCsvExport,
+  claimFirstRunStaffPasscode,
+  computeDailyZReport,
+  createFiscalizedSale,
+  findInventoryByBarcodeOrSku,
+  getAllInventory,
+  getFiscalSaleByOrderOrId,
+  getFiscalSales,
+  getPosAuthStatus,
+  getShopTaxConfig,
+  issueStaffSessionToken,
+  retryEtimsSale,
+  STAFF_ADMIN_EMAIL,
+  syncAllPendingEtimsSales,
+  updateOnlinePackingAndPrint,
+  updateShopTaxObligation,
+  verifyFirebaseStaffIdToken,
+  verifyStaffPasscode,
+  verifyStaffSessionToken,
+  type SaleLineInput,
+  type StaffSessionClaims,
+} from './src/server/etimsService';
 
 dotenv.config();
 
 const PORT = 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const LEDGER_FILE = path.join(DATA_DIR, 'mpesa_ledger.json');
+const FIREBASE_CONFIG_FILE = path.resolve(process.cwd(), 'firebase-applet-config.json');
+
+function getFirebaseProjectId(): string {
+  try {
+    const raw = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf8')) as {
+      projectId?: string;
+    };
+    return raw.projectId || 'pure-temple-7kpm1';
+  } catch {
+    return 'pure-temple-7kpm1';
+  }
+}
 
 export interface ServerTransactionRecord {
   transactionId: string;
@@ -26,12 +62,15 @@ export interface ServerTransactionRecord {
   deliveryArea: string;
   paymentMethod: 'mpesa' | 'card' | 'whatsapp';
   itemsSummary: string;
+  lines?: SaleLineInput[];
+  deliveryFeeKes?: number;
   status: 'PENDING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
   resultCode: number;
   resultDesc: string;
   mpesaReceiptNumber: string;
   transactionTimestamp: string;
   mode: 'sandbox_daraja' | 'live_daraja';
+  fiscalSaleId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -124,6 +163,51 @@ async function getDarajaAccessToken(): Promise<string> {
   return data.access_token;
 }
 
+interface StaffRequest extends Request {
+  staff?: StaffSessionClaims;
+}
+
+function requireStaffAuth(req: StaffRequest, res: Response, next: NextFunction): void {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    res.status(401).json({ error: 'Staff authentication required.' });
+    return;
+  }
+  const claims = verifyStaffSessionToken(token);
+  if (!claims) {
+    res.status(401).json({ error: 'Staff session expired or invalid. Please sign in again.' });
+    return;
+  }
+  req.staff = claims;
+  next();
+}
+
+async function finalizeOnlineSaleFiscalization(tx: ServerTransactionRecord) {
+  const fiscalSale = await createFiscalizedSale({
+    source: 'ONLINE',
+    linkedOrderId: tx.orderId,
+    userId: tx.userId,
+    cashierName: 'Online Web Storefront',
+    customerName: tx.customerName,
+    customerPhone: tx.phoneNumber,
+    fulfilmentMethod: tx.fulfilmentMethod,
+    deliveryArea: tx.deliveryArea,
+    paymentMethod:
+      tx.paymentMethod === 'card'
+        ? 'CARD'
+        : tx.paymentMethod === 'whatsapp'
+          ? 'WHATSAPP'
+          : 'MPESA',
+    paymentRef: tx.mpesaReceiptNumber || tx.checkoutRequestId,
+    deliveryFeeKes: tx.deliveryFeeKes || (tx.fulfilmentMethod === 'boda' ? 250 : 0),
+    itemsSummaryFallback: tx.itemsSummary,
+    fallbackTotalKes: tx.amountKes,
+    lines: Array.isArray(tx.lines) ? tx.lines : [],
+  });
+  return fiscalSale;
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -134,10 +218,17 @@ async function startServer() {
       ok: true,
       service: 'Banana Uniform Centre API',
       darajaMode: hasLiveDarajaConfig() ? 'live_daraja' : 'sandbox_daraja',
+      etimsMode:
+        process.env.KRA_ETIMS_MODE === 'live' && process.env.KRA_CMC_KEY
+          ? 'live_oscu'
+          : 'sandbox_vscu',
     });
   });
 
-  // Initiate M-Pesa Express (STK Push)
+  // ==========================================
+  // Public Storefront M-Pesa & Order Endpoints
+  // ==========================================
+
   app.post('/api/mpesa/stkpush', async (req, res) => {
     try {
       const {
@@ -150,6 +241,8 @@ async function startServer() {
         deliveryArea,
         itemsSummary,
         accountReference,
+        lines,
+        deliveryFeeKes,
       } = req.body as {
         phone?: string;
         amountKes?: number;
@@ -160,6 +253,8 @@ async function startServer() {
         deliveryArea?: string;
         itemsSummary?: string;
         accountReference?: string;
+        lines?: SaleLineInput[];
+        deliveryFeeKes?: number;
       };
 
       const normalizedPhone = normalizeKenyanPhone(String(phone || ''));
@@ -195,7 +290,8 @@ async function startServer() {
         const shortcode = process.env.MPESA_SHORTCODE!;
         const passkey = process.env.MPESA_PASSKEY!;
         const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64');
-        const callbackBase = process.env.MPESA_CALLBACK_URL || process.env.APP_URL || `http://localhost:${PORT}`;
+        const callbackBase =
+          process.env.MPESA_CALLBACK_URL || process.env.APP_URL || `http://localhost:${PORT}`;
         const callbackUrl = callbackBase.endsWith('/api/mpesa/callback')
           ? callbackBase
           : `${callbackBase.replace(/\/$/, '')}/api/mpesa/callback`;
@@ -258,6 +354,13 @@ async function startServer() {
         deliveryArea: String(deliveryArea || 'Banana Hill Shop').slice(0, 120),
         paymentMethod: 'mpesa',
         itemsSummary: String(itemsSummary || 'School Uniform Bundle').slice(0, 1800),
+        lines: Array.isArray(lines) ? lines : undefined,
+        deliveryFeeKes:
+          typeof deliveryFeeKes === 'number'
+            ? deliveryFeeKes
+            : fulfilmentMethod === 'boda'
+              ? 250
+              : 0,
         status: 'PENDING',
         resultCode: 1037,
         resultDesc: 'STK Push sent to customer handset. Awaiting M-Pesa PIN.',
@@ -285,8 +388,8 @@ async function startServer() {
     }
   });
 
-  // Safaricom Daraja STK Callback Webhook
-  app.post('/api/mpesa/callback', (req, res) => {
+  // Safaricom Daraja STK Callback Webhook -> also routes completed online orders through createFiscalizedSale()
+  app.post('/api/mpesa/callback', async (req, res) => {
     try {
       const stkCallback = req.body?.Body?.stkCallback as
         | {
@@ -315,15 +418,29 @@ async function startServer() {
         const receiptItem = items.find((i) => i.Name === 'MpesaReceiptNumber');
         const dateItem = items.find((i) => i.Name === 'TransactionDate');
 
-        store.transactions[idx] = {
+        const updated: ServerTransactionRecord = {
           ...current,
           status: code === 0 ? 'COMPLETED' : code === 1032 ? 'CANCELLED' : 'FAILED',
           resultCode: code,
-          resultDesc: String(stkCallback.ResultDesc || (code === 0 ? 'The service request is processed successfully.' : 'Transaction failed')),
-          mpesaReceiptNumber: receiptItem?.Value ? String(receiptItem.Value) : current.mpesaReceiptNumber,
-          transactionTimestamp: dateItem?.Value ? String(dateItem.Value) : current.transactionTimestamp,
+          resultDesc: String(
+            stkCallback.ResultDesc ||
+              (code === 0 ? 'The service request is processed successfully.' : 'Transaction failed')
+          ),
+          mpesaReceiptNumber: receiptItem?.Value
+            ? String(receiptItem.Value)
+            : current.mpesaReceiptNumber,
+          transactionTimestamp: dateItem?.Value
+            ? String(dateItem.Value)
+            : current.transactionTimestamp,
           updatedAt: new Date().toISOString(),
         };
+
+        if (code === 0 && !updated.fiscalSaleId) {
+          const fiscalSale = await finalizeOnlineSaleFiscalization(updated);
+          updated.fiscalSaleId = fiscalSale.saleId;
+        }
+
+        store.transactions[idx] = updated;
         writeStore(store);
       }
 
@@ -334,49 +451,60 @@ async function startServer() {
     }
   });
 
-  // Sandbox confirmation / cancellation endpoint (simulates handset PIN response via callback format)
-  app.post('/api/mpesa/simulate-confirm', (req, res) => {
-    const { checkoutRequestId, action } = req.body as {
-      checkoutRequestId?: string;
-      action?: 'confirm' | 'cancel';
-    };
+  // Sandbox confirmation / cancellation endpoint
+  app.post('/api/mpesa/simulate-confirm', async (req, res) => {
+    try {
+      const { checkoutRequestId, action } = req.body as {
+        checkoutRequestId?: string;
+        action?: 'confirm' | 'cancel';
+      };
 
-    if (!checkoutRequestId) {
-      res.status(400).json({ error: 'checkoutRequestId is required.' });
-      return;
+      if (!checkoutRequestId) {
+        res.status(400).json({ error: 'checkoutRequestId is required.' });
+        return;
+      }
+
+      const store = ensureStore();
+      const idx = store.transactions.findIndex((t) => t.checkoutRequestId === checkoutRequestId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Transaction not found.' });
+        return;
+      }
+
+      const tx = store.transactions[idx];
+      if (tx.mode === 'live_daraja') {
+        res.status(400).json({ error: 'Cannot simulate confirmation for live Daraja transactions.' });
+        return;
+      }
+
+      const isConfirm = action !== 'cancel';
+      const receipt = isConfirm ? generateMpesaReceipt() : '';
+      const updated: ServerTransactionRecord = {
+        ...tx,
+        status: isConfirm ? 'COMPLETED' : 'CANCELLED',
+        resultCode: isConfirm ? 0 : 1032,
+        resultDesc: isConfirm
+          ? 'The service request is processed successfully.'
+          : 'Request cancelled by user on M-Pesa handset prompt.',
+        mpesaReceiptNumber: receipt,
+        transactionTimestamp: formatDarajaTimestamp(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      let fiscalSale = null;
+      if (isConfirm) {
+        fiscalSale = await finalizeOnlineSaleFiscalization(updated);
+        updated.fiscalSaleId = fiscalSale.saleId;
+      }
+
+      store.transactions[idx] = updated;
+      writeStore(store);
+
+      res.json({ ok: true, transaction: updated, fiscalSale });
+    } catch (err) {
+      console.error('Simulate confirm error:', err);
+      res.status(500).json({ error: 'Failed to process M-Pesa confirmation.' });
     }
-
-    const store = ensureStore();
-    const idx = store.transactions.findIndex((t) => t.checkoutRequestId === checkoutRequestId);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Transaction not found.' });
-      return;
-    }
-
-    const tx = store.transactions[idx];
-    if (tx.mode === 'live_daraja') {
-      res.status(400).json({ error: 'Cannot simulate confirmation for live Daraja transactions.' });
-      return;
-    }
-
-    const isConfirm = action !== 'cancel';
-    const receipt = isConfirm ? generateMpesaReceipt() : '';
-    const updated: ServerTransactionRecord = {
-      ...tx,
-      status: isConfirm ? 'COMPLETED' : 'CANCELLED',
-      resultCode: isConfirm ? 0 : 1032,
-      resultDesc: isConfirm
-        ? 'The service request is processed successfully.'
-        : 'Request cancelled by user on M-Pesa handset prompt.',
-      mpesaReceiptNumber: receipt,
-      transactionTimestamp: formatDarajaTimestamp(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    store.transactions[idx] = updated;
-    writeStore(store);
-
-    res.json({ ok: true, transaction: updated });
   });
 
   // Query transaction status by CheckoutRequestID
@@ -389,11 +517,14 @@ async function startServer() {
       res.status(404).json({ error: 'Transaction not found.' });
       return;
     }
-    res.json({ transaction: tx });
+    const fiscalSale = tx.fiscalSaleId
+      ? getFiscalSaleByOrderOrId(tx.fiscalSaleId)
+      : getFiscalSaleByOrderOrId(tx.orderId);
+    res.json({ transaction: tx, fiscalSale });
   });
 
-  // Log Card or WhatsApp orders to the server transaction ledger
-  app.post('/api/orders', (req, res) => {
+  // Log Card or WhatsApp orders -> Card orders route immediately through createFiscalizedSale()
+  app.post('/api/orders', async (req, res) => {
     try {
       const {
         orderId,
@@ -405,6 +536,8 @@ async function startServer() {
         deliveryArea,
         paymentMethod,
         itemsSummary,
+        lines,
+        deliveryFeeKes,
       } = req.body as {
         orderId?: string;
         userId?: string;
@@ -415,6 +548,8 @@ async function startServer() {
         deliveryArea?: string;
         paymentMethod?: 'card' | 'whatsapp';
         itemsSummary?: string;
+        lines?: SaleLineInput[];
+        deliveryFeeKes?: number;
       };
 
       const normalizedPhone = normalizeKenyanPhone(String(phone || '0703919406')) || '254703919406';
@@ -441,33 +576,332 @@ async function startServer() {
         deliveryArea: String(deliveryArea || 'Banana Hill Shop').slice(0, 120),
         paymentMethod: method,
         itemsSummary: String(itemsSummary || 'School Uniform Bundle').slice(0, 1800),
+        lines: Array.isArray(lines) ? lines : undefined,
+        deliveryFeeKes:
+          typeof deliveryFeeKes === 'number'
+            ? deliveryFeeKes
+            : fulfilmentMethod === 'boda'
+              ? 250
+              : 0,
         status: method === 'card' ? 'COMPLETED' : 'PENDING',
         resultCode: method === 'card' ? 0 : 1001,
         resultDesc:
           method === 'card'
             ? 'Card payment authorized & order queued for fulfilment.'
             : 'Order dispatched to Banana Uniform Centre WhatsApp (+254 703 919406).',
-        mpesaReceiptNumber: method === 'card' ? `CARD-${crypto.randomBytes(3).toString('hex').toUpperCase()}` : '',
+        mpesaReceiptNumber:
+          method === 'card' ? `CARD-${crypto.randomBytes(3).toString('hex').toUpperCase()}` : '',
         transactionTimestamp: timestamp,
         mode: 'sandbox_daraja',
         createdAt: nowIso,
         updatedAt: nowIso,
       };
 
+      let fiscalSale = null;
+      if (method === 'card') {
+        fiscalSale = await finalizeOnlineSaleFiscalization(record);
+        record.fiscalSaleId = fiscalSale.saleId;
+      }
+
       const store = ensureStore();
       store.transactions.unshift(record);
       writeStore(store);
-      res.json({ ok: true, transaction: record });
+      res.json({ ok: true, transaction: record, fiscalSale });
     } catch (err) {
       console.error('Order log error:', err);
       res.status(500).json({ error: 'Unable to log order.' });
     }
   });
 
-  // Fetch all logged transactions from the database ledger
+  // Fetch all logged M-Pesa/Card/WhatsApp transactions
   app.get('/api/mpesa/transactions', (_req, res) => {
     const store = ensureStore();
     res.json({ transactions: store.transactions });
+  });
+
+  // Public receipt lookup by online orderId or saleId (used for downloading/printing online PDF receipts)
+  app.get('/api/receipts/order/:orderId', (req, res) => {
+    const sale = getFiscalSaleByOrderOrId(req.params.orderId);
+    if (!sale) {
+      res.status(404).json({ error: 'Fiscal receipt not found for this order.' });
+      return;
+    }
+    res.json({ sale, taxConfig: getShopTaxConfig() });
+  });
+
+  // ==========================================
+  // Staff Authentication Endpoints (/pos & /admin/etims)
+  // ==========================================
+
+  app.get('/api/pos/auth/status', (_req, res) => {
+    res.json(getPosAuthStatus());
+  });
+
+  app.post('/api/pos/auth/claim', (req, res) => {
+    const { passcode, cashierName } = req.body as {
+      passcode?: string;
+      cashierName?: string;
+    };
+    const result = claimFirstRunStaffPasscode(
+      String(passcode || ''),
+      String(cashierName || 'Banana Hill Cashier')
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    const name = String(cashierName || 'Banana Hill Cashier').slice(0, 80);
+    const token = issueStaffSessionToken({
+      sub: 'staff_counter_1',
+      name,
+      email: STAFF_ADMIN_EMAIL,
+      role: 'admin',
+      authMethod: 'staff_passcode',
+    });
+    res.json({
+      ok: true,
+      token,
+      staff: { name, email: STAFF_ADMIN_EMAIL, role: 'admin', authMethod: 'staff_passcode' },
+    });
+  });
+
+  app.post('/api/pos/auth/login', (req, res) => {
+    const { passcode, cashierName } = req.body as {
+      passcode?: string;
+      cashierName?: string;
+    };
+    if (!verifyStaffPasscode(String(passcode || ''))) {
+      res.status(401).json({ error: 'Invalid shop staff passcode.' });
+      return;
+    }
+    const name = String(cashierName || 'Banana Hill Cashier').slice(0, 80);
+    const token = issueStaffSessionToken({
+      sub: 'staff_counter_1',
+      name,
+      email: STAFF_ADMIN_EMAIL,
+      role: 'admin',
+      authMethod: 'staff_passcode',
+    });
+    res.json({
+      ok: true,
+      token,
+      staff: { name, email: STAFF_ADMIN_EMAIL, role: 'admin', authMethod: 'staff_passcode' },
+    });
+  });
+
+  app.post('/api/pos/auth/firebase', async (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'Firebase ID token is required.' });
+      return;
+    }
+    const verified = await verifyFirebaseStaffIdToken(idToken, getFirebaseProjectId());
+    if (!verified) {
+      res.status(403).json({
+        error: `Access denied. Only verified staff account (${STAFF_ADMIN_EMAIL}) is authorized.`,
+      });
+      return;
+    }
+    const token = issueStaffSessionToken({
+      sub: verified.uid,
+      name: verified.name,
+      email: verified.email,
+      role: 'admin',
+      authMethod: 'google_firebase',
+    });
+    res.json({
+      ok: true,
+      token,
+      staff: {
+        name: verified.name,
+        email: verified.email,
+        role: 'admin',
+        authMethod: 'google_firebase',
+      },
+    });
+  });
+
+  app.get('/api/pos/auth/me', requireStaffAuth, (req: StaffRequest, res) => {
+    res.json({ ok: true, staff: req.staff });
+  });
+
+  // ==========================================
+  // Unified Inventory & Walk-In POS Endpoints (Staff-Protected)
+  // ==========================================
+
+  app.get('/api/pos/inventory', requireStaffAuth, (req, res) => {
+    const schoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined;
+    const gender = typeof req.query.gender === 'string' ? req.query.gender : undefined;
+    const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    res.json({ items: getAllInventory({ schoolId, gender, category, search }) });
+  });
+
+  app.get('/api/pos/inventory/scan/:code', requireStaffAuth, (req, res) => {
+    const found = findInventoryByBarcodeOrSku(req.params.code);
+    if (!found) {
+      res.status(404).json({ error: `No uniform SKU or barcode matched "${req.params.code}".` });
+      return;
+    }
+    res.json({ item: found });
+  });
+
+  app.post('/api/pos/inventory/adjust', requireStaffAuth, (req, res) => {
+    const { sku, delta } = req.body as { sku?: string; delta?: number };
+    if (!sku || typeof delta !== 'number' || !Number.isFinite(delta)) {
+      res.status(400).json({ error: 'Valid sku and numeric delta are required.' });
+      return;
+    }
+    const updated = adjustInventoryStock(sku, delta);
+    if (!updated) {
+      res.status(404).json({ error: 'SKU not found.' });
+      return;
+    }
+    res.json({ ok: true, item: updated });
+  });
+
+  app.post('/api/pos/sale', requireStaffAuth, async (req: StaffRequest, res) => {
+    try {
+      const {
+        customerName,
+        customerPhone,
+        customerKraPin,
+        paymentMethod,
+        paymentRef,
+        cashTenderedKes,
+        splitDetails,
+        discountKes,
+        lines,
+        simulateOffline,
+      } = req.body as {
+        customerName?: string;
+        customerPhone?: string;
+        customerKraPin?: string;
+        paymentMethod?: 'CASH' | 'MPESA' | 'CARD' | 'SPLIT';
+        paymentRef?: string;
+        cashTenderedKes?: number;
+        splitDetails?: { cashKes: number; mpesaKes: number; mpesaRef?: string };
+        discountKes?: number;
+        lines?: SaleLineInput[];
+        simulateOffline?: boolean;
+      };
+
+      if (!Array.isArray(lines) || lines.length === 0) {
+        res.status(400).json({ error: 'Add at least one uniform item to complete sale.' });
+        return;
+      }
+
+      const method =
+        paymentMethod === 'MPESA' || paymentMethod === 'CARD' || paymentMethod === 'SPLIT'
+          ? paymentMethod
+          : 'CASH';
+
+      const sale = await createFiscalizedSale({
+        source: 'POS_WALKIN',
+        userId: req.staff?.sub || 'pos_counter',
+        cashierName: req.staff?.name || 'Banana Hill Cashier',
+        customerName: customerName?.trim() || 'Walk-In Parent',
+        customerPhone: customerPhone?.trim() || '',
+        customerKraPin: customerKraPin?.trim() || undefined,
+        paymentMethod: method,
+        paymentRef: paymentRef?.trim() || undefined,
+        cashTenderedKes,
+        splitDetails,
+        discountKes,
+        lines,
+        simulateOffline: Boolean(simulateOffline),
+      });
+
+      res.json({ ok: true, sale, taxConfig: getShopTaxConfig() });
+    } catch (err) {
+      console.error('POS sale error:', err);
+      res.status(500).json({ error: 'Failed to record walk-in sale.' });
+    }
+  });
+
+  // Online Order Print Queue for POS Terminal
+  app.get('/api/pos/online-queue', requireStaffAuth, (_req, res) => {
+    const onlineSales = getFiscalSales({ source: 'ONLINE' });
+    res.json({ orders: onlineSales, taxConfig: getShopTaxConfig() });
+  });
+
+  app.post('/api/pos/online-queue/:saleId/status', requireStaffAuth, (req, res) => {
+    const { packingStatus, incrementPrint } = req.body as {
+      packingStatus?: 'PENDING_PACK' | 'PACKED' | 'DISPATCHED';
+      incrementPrint?: boolean;
+    };
+    const updated = updateOnlinePackingAndPrint(req.params.saleId, {
+      packingStatus,
+      incrementPrint,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Online order record not found.' });
+      return;
+    }
+    res.json({ ok: true, sale: updated });
+  });
+
+  // ==========================================
+  // KRA eTIMS Fiscalization & Admin Z-Report Endpoints
+  // ==========================================
+
+  app.post('/api/etims/transmit', requireStaffAuth, async (req, res) => {
+    const { saleId } = req.body as { saleId?: string };
+    if (!saleId) {
+      res.status(400).json({ error: 'saleId is required.' });
+      return;
+    }
+    const updated = await retryEtimsSale(saleId);
+    if (!updated) {
+      res.status(404).json({ error: 'Sale record not found.' });
+      return;
+    }
+    res.json({ ok: true, sale: updated });
+  });
+
+  app.post('/api/etims/sync-pending', requireStaffAuth, async (_req, res) => {
+    const summary = await syncAllPendingEtimsSales();
+    res.json({ ok: true, ...summary });
+  });
+
+  app.get('/api/etims/sales', requireStaffAuth, (req, res) => {
+    const source =
+      req.query.source === 'ONLINE' || req.query.source === 'POS_WALKIN'
+        ? req.query.source
+        : undefined;
+    const etimsStatus =
+      typeof req.query.etimsStatus === 'string' ? req.query.etimsStatus : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    res.json({
+      sales: getFiscalSales({ source, etimsStatus, search }),
+      taxConfig: getShopTaxConfig(),
+    });
+  });
+
+  app.get('/api/etims/z-report', requireStaffAuth, (_req, res) => {
+    res.json({
+      zReport: computeDailyZReport(),
+      taxConfig: getShopTaxConfig(),
+    });
+  });
+
+  app.post('/api/etims/tax-config', requireStaffAuth, (req, res) => {
+    const { taxObligation } = req.body as { taxObligation?: 'VAT_16' | 'NON_VAT' };
+    if (taxObligation !== 'VAT_16' && taxObligation !== 'NON_VAT') {
+      res.status(400).json({ error: 'Invalid taxObligation value.' });
+      return;
+    }
+    const taxConfig = updateShopTaxObligation(taxObligation);
+    res.json({ ok: true, taxConfig });
+  });
+
+  app.get('/api/etims/export.csv', requireStaffAuth, (_req, res) => {
+    const csv = buildKraCsvExport();
+    const filename = `banana-uniform-centre-etims-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(csv);
   });
 
   if (process.env.NODE_ENV !== 'production') {

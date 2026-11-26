@@ -118,6 +118,55 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidFiscalSale(data) {
+      return data.keys().hasAll([
+        'saleId', 'receiptNumber', 'source', 'userId', 'cashierName', 'customerName',
+        'paymentMethod', 'taxableAmountKes', 'vatAmountKes', 'totalAmountKes',
+        'etimsStatus', 'itemsSummary', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'saleId', 'receiptNumber', 'source', 'userId', 'cashierName', 'customerName',
+        'customerPhone', 'customerKraPin', 'paymentMethod', 'paymentRef',
+        'taxableAmountKes', 'vatAmountKes', 'totalAmountKes', 'etimsStatus',
+        'cuInvoiceNumber', 'itemsSummary', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.saleId)
+      && data.receiptNumber is string && data.receiptNumber.size() >= 3 && data.receiptNumber.size() <= 64
+      && data.source is string && data.source in ['ONLINE', 'POS_WALKIN']
+      && isValidId(data.userId)
+      && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
+      && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+      && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 20))
+      && (!('customerKraPin' in data) || (data.customerKraPin is string && data.customerKraPin.size() <= 20))
+      && data.paymentMethod is string && data.paymentMethod in ['CASH', 'MPESA', 'CARD', 'SPLIT', 'WHATSAPP']
+      && (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 120))
+      && data.taxableAmountKes is number && data.taxableAmountKes >= 0 && data.taxableAmountKes <= 1000000
+      && data.vatAmountKes is number && data.vatAmountKes >= 0 && data.vatAmountKes <= 200000
+      && data.totalAmountKes is number && data.totalAmountKes >= 1 && data.totalAmountKes <= 1200000
+      && data.etimsStatus is string && data.etimsStatus in ['SYNCED', 'PENDING_ETIMS_SYNC', 'FAILED']
+      && (!('cuInvoiceNumber' in data) || (data.cuInvoiceNumber is string && data.cuInvoiceNumber.size() <= 80))
+      && data.itemsSummary is string && data.itemsSummary.size() >= 1 && data.itemsSummary.size() <= 2000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryRecord(data) {
+      return data.keys().hasAll([
+        'sku', 'barcode', 'schoolId', 'itemName', 'size', 'stockQty', 'unitPriceKes', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'sku', 'barcode', 'schoolId', 'itemName', 'size', 'stockQty', 'unitPriceKes', 'updatedAt'
+      ])
+      && isValidId(data.sku)
+      && data.barcode is string && data.barcode.size() >= 3 && data.barcode.size() <= 64
+      && data.schoolId is string && data.schoolId.size() >= 2 && data.schoolId.size() <= 80
+      && data.itemName is string && data.itemName.size() >= 2 && data.itemName.size() <= 140
+      && data.size is string && data.size.size() >= 1 && data.size.size() <= 64
+      && data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 100000
+      && data.unitPriceKes is number && data.unitPriceKes >= 0 && data.unitPriceKes <= 200000
+      && data.updatedAt is timestamp;
+    }
+
     function isValidAdminUser(data) {
       return data.keys().hasAll(['uid', 'email', 'role', 'createdAt'])
         && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
@@ -206,6 +255,42 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(transactionId) && isAdmin();
+    }
+
+    match /fiscal_sales/{saleId} {
+      allow get: if isValidId(saleId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isBootstrapAdmin());
+      allow create: if isValidId(saleId)
+        && isAdmin()
+        && isValidFiscalSale(incoming())
+        && incoming().saleId == saleId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(saleId)
+        && isAdmin()
+        && isValidFiscalSale(incoming())
+        && incoming().saleId == existing().saleId
+        && incoming().receiptNumber == existing().receiptNumber
+        && incoming().totalAmountKes == existing().totalAmountKes
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(saleId) && isAdmin();
+    }
+
+    match /inventory/{sku} {
+      allow get: if isValidId(sku) && isAdmin();
+      allow list: if isBootstrapAdmin();
+      allow create: if isValidId(sku)
+        && isAdmin()
+        && isValidInventoryRecord(incoming())
+        && incoming().sku == sku
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sku)
+        && isAdmin()
+        && isValidInventoryRecord(incoming())
+        && incoming().sku == existing().sku
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(sku) && isAdmin();
     }
 
     match /admins/{adminId} {
