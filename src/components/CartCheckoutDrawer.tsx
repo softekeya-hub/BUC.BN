@@ -3,11 +3,15 @@ import {
   CheckCircle2,
   CreditCard,
   Loader2,
+  LogIn,
+  LogOut,
+  MailCheck,
   MapPin,
   MessageCircle,
   Minus,
   Plus,
   Printer,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -19,7 +23,10 @@ import type { User } from 'firebase/auth';
 import { buildSkuCode } from '../data/inventoryUtils';
 import { formatKes } from '../data/schools';
 import {
+  refreshVerifiedUserState,
+  sendClientEmailVerification,
   signInWithGooglePopup,
+  signOutUser,
   syncOrderAndTransactionToFirestore,
   updateFirestoreTransactionOutcome,
 } from '../lib/firebase';
@@ -42,6 +49,7 @@ interface CartCheckoutDrawerProps {
   onRemoveItem: (key: string) => void;
   onClearCart: () => void;
   onTransactionRecorded: () => void;
+  onUserStateChanged?: () => void;
 }
 
 const DELIVERY_AREAS = [
@@ -63,6 +71,7 @@ export function CartCheckoutDrawer({
   onRemoveItem,
   onClearCart,
   onTransactionRecorded,
+  onUserStateChanged,
 }: CartCheckoutDrawerProps) {
   const [fulfilment, setFulfilment] = useState<FulfilmentMethod>('pickup');
   const [deliveryArea, setDeliveryArea] = useState<string>(DELIVERY_AREAS[0]);
@@ -71,6 +80,8 @@ export function CartCheckoutDrawer({
   const [customerName, setCustomerName] = useState<string>('');
   const [mpesaPhone, setMpesaPhone] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTx, setActiveTx] = useState<MpesaTransactionRecord | null>(null);
   const [cloudSynced, setCloudSynced] = useState(false);
@@ -80,6 +91,8 @@ export function CartCheckoutDrawer({
   } | null>(null);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [loadingReceipt, setLoadingReceipt] = useState(false);
+
+  const isVerifiedClient = Boolean(currentUser && currentUser.emailVerified);
 
   useEffect(() => {
     if (currentUser?.displayName && !customerName) {
@@ -146,12 +159,20 @@ export function CartCheckoutDrawer({
 
   // Poll Daraja query endpoint while M-Pesa STK Push is pending
   useEffect(() => {
-    if (!activeTx || activeTx.paymentMethod !== 'mpesa' || activeTx.status !== 'PENDING') {
+    if (
+      !activeTx ||
+      activeTx.paymentMethod !== 'mpesa' ||
+      activeTx.status !== 'PENDING' ||
+      !currentUser?.emailVerified
+    ) {
       return;
     }
     const timer = setInterval(async () => {
       try {
-        const res = await fetch(`/api/mpesa/query/${activeTx.checkoutRequestId}`);
+        const idToken = await currentUser.getIdToken();
+        const res = await fetch(`/api/mpesa/query/${activeTx.checkoutRequestId}`, {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
         if (!res.ok) return;
         const data = (await res.json()) as {
           transaction: MpesaTransactionRecord;
@@ -215,15 +236,82 @@ export function CartCheckoutDrawer({
     return lines.join('\n');
   };
 
+  const handleClientGoogleSignIn = async () => {
+    setErrorMsg(null);
+    setAuthBusy(true);
+    try {
+      const user = await signInWithGooglePopup();
+      if (user && !user.emailVerified) {
+        await sendClientEmailVerification(user).catch(() => {});
+        setVerificationSent(true);
+      }
+      onUserStateChanged?.();
+    } catch {
+      setErrorMsg('Google sign-in was cancelled. Sign in with a verified email to place your order.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSendVerificationEmail = async () => {
+    if (!currentUser) return;
+    setErrorMsg(null);
+    setAuthBusy(true);
+    try {
+      await sendClientEmailVerification(currentUser);
+      setVerificationSent(true);
+    } catch {
+      setErrorMsg('Could not send verification email right now. Please try again in a moment.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    if (!currentUser) return;
+    setErrorMsg(null);
+    setAuthBusy(true);
+    try {
+      const refreshed = await refreshVerifiedUserState(currentUser);
+      await refreshed.getIdToken(true);
+      onUserStateChanged?.();
+      if (!refreshed.emailVerified) {
+        setErrorMsg('Your email is still unverified. Open the verification link in your inbox, then refresh.');
+      }
+    } catch {
+      setErrorMsg('Unable to check email verification status. Please retry.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   const handleCheckout = async () => {
     setErrorMsg(null);
     if (items.length === 0) return;
+
+    if (!currentUser) {
+      setErrorMsg('Please sign in with your Google account before placing an order.');
+      return;
+    }
+
+    const activeUser = await refreshVerifiedUserState(currentUser).catch(() => currentUser);
+    onUserStateChanged?.();
+    if (!activeUser.emailVerified) {
+      setErrorMsg('Please verify your email address first so we can log your order receipt.');
+      return;
+    }
 
     const cleanName = customerName.trim();
     if (cleanName.length < 2) {
       setErrorMsg('Please enter the parent or guardian full name.');
       return;
     }
+
+    const idToken = await activeUser.getIdToken(true);
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    };
 
     const orderId = `BUC_${Date.now()}`;
     const areaLabel =
@@ -236,10 +324,10 @@ export function CartCheckoutDrawer({
       try {
         const res = await fetch('/api/orders', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             orderId,
-            userId: currentUser?.uid || 'guest_parent',
+            userId: activeUser.uid,
             customerName: cleanName,
             phone: mpesaPhone || '0703919406',
             amountKes: totalKes,
@@ -251,28 +339,31 @@ export function CartCheckoutDrawer({
             deliveryFeeKes,
           }),
         });
-        const json = (await res.json()) as { transaction?: MpesaTransactionRecord };
-        if (json.transaction) {
-          setActiveTx(json.transaction);
-          onTransactionRecorded();
-          if (currentUser?.emailVerified) {
-            const synced = await syncOrderAndTransactionToFirestore({
-              orderId,
-              customerName: cleanName,
-              customerPhone: json.transaction.phoneNumber,
-              fulfilmentMethod: fulfilment,
-              deliveryArea: areaLabel,
-              paymentMethod: 'whatsapp',
-              subtotalKes,
-              deliveryFeeKes,
-              totalKes,
-              itemsCount: items.reduce((s, i) => s + i.quantity, 0),
-              itemsSummary: itemsSummaryText,
-              tx: json.transaction,
-            });
-            setCloudSynced(synced);
-          }
+        const json = (await res.json()) as {
+          transaction?: MpesaTransactionRecord;
+          error?: string;
+        };
+        if (!res.ok || !json.transaction) {
+          setErrorMsg(json.error || 'Could not log WhatsApp order.');
+          return;
         }
+        setActiveTx(json.transaction);
+        onTransactionRecorded();
+        const synced = await syncOrderAndTransactionToFirestore({
+          orderId,
+          customerName: cleanName,
+          customerPhone: json.transaction.phoneNumber,
+          fulfilmentMethod: fulfilment,
+          deliveryArea: areaLabel,
+          paymentMethod: 'whatsapp',
+          subtotalKes,
+          deliveryFeeKes,
+          totalKes,
+          itemsCount: items.reduce((s, i) => s + i.quantity, 0),
+          itemsSummary: itemsSummaryText,
+          tx: json.transaction,
+        });
+        setCloudSynced(synced);
         const encoded = encodeURIComponent(buildWhatsAppText());
         window.location.assign(`https://wa.me/254703919406?text=${encoded}`);
       } catch {
@@ -288,10 +379,10 @@ export function CartCheckoutDrawer({
       try {
         const res = await fetch('/api/orders', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             orderId,
-            userId: currentUser?.uid || 'guest_parent',
+            userId: activeUser.uid,
             customerName: cleanName,
             phone: mpesaPhone || '0703919406',
             amountKes: totalKes,
@@ -314,23 +405,21 @@ export function CartCheckoutDrawer({
         }
         setActiveTx(json.transaction);
         onTransactionRecorded();
-        if (currentUser?.emailVerified) {
-          const synced = await syncOrderAndTransactionToFirestore({
-            orderId,
-            customerName: cleanName,
-            customerPhone: json.transaction.phoneNumber,
-            fulfilmentMethod: fulfilment,
-            deliveryArea: areaLabel,
-            paymentMethod: 'card',
-            subtotalKes,
-            deliveryFeeKes,
-            totalKes,
-            itemsCount: items.reduce((s, i) => s + i.quantity, 0),
-            itemsSummary: itemsSummaryText,
-            tx: json.transaction,
-          });
-          setCloudSynced(synced);
-        }
+        const synced = await syncOrderAndTransactionToFirestore({
+          orderId,
+          customerName: cleanName,
+          customerPhone: json.transaction.phoneNumber,
+          fulfilmentMethod: fulfilment,
+          deliveryArea: areaLabel,
+          paymentMethod: 'card',
+          subtotalKes,
+          deliveryFeeKes,
+          totalKes,
+          itemsCount: items.reduce((s, i) => s + i.quantity, 0),
+          itemsSummary: itemsSummaryText,
+          tx: json.transaction,
+        });
+        setCloudSynced(synced);
         onClearCart();
       } catch {
         setErrorMsg('Unable to process card checkout.');
@@ -350,12 +439,12 @@ export function CartCheckoutDrawer({
     try {
       const res = await fetch('/api/mpesa/stkpush', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           phone: mpesaPhone,
           amountKes: totalKes,
           orderId,
-          userId: currentUser?.uid || 'guest_parent',
+          userId: activeUser.uid,
           customerName: cleanName,
           fulfilmentMethod: fulfilment,
           deliveryArea: areaLabel,
@@ -377,23 +466,21 @@ export function CartCheckoutDrawer({
       setActiveTx(json.transaction);
       onTransactionRecorded();
 
-      if (currentUser?.emailVerified) {
-        const synced = await syncOrderAndTransactionToFirestore({
-          orderId,
-          customerName: cleanName,
-          customerPhone: json.transaction.phoneNumber,
-          fulfilmentMethod: fulfilment,
-          deliveryArea: areaLabel,
-          paymentMethod: 'mpesa',
-          subtotalKes,
-          deliveryFeeKes,
-          totalKes,
-          itemsCount: items.reduce((s, i) => s + i.quantity, 0),
-          itemsSummary: itemsSummaryText,
-          tx: json.transaction,
-        });
-        setCloudSynced(synced);
-      }
+      const synced = await syncOrderAndTransactionToFirestore({
+        orderId,
+        customerName: cleanName,
+        customerPhone: json.transaction.phoneNumber,
+        fulfilmentMethod: fulfilment,
+        deliveryArea: areaLabel,
+        paymentMethod: 'mpesa',
+        subtotalKes,
+        deliveryFeeKes,
+        totalKes,
+        itemsCount: items.reduce((s, i) => s + i.quantity, 0),
+        itemsSummary: itemsSummaryText,
+        tx: json.transaction,
+      });
+      setCloudSynced(synced);
     } catch {
       setErrorMsg('Network error reaching M-Pesa gateway. Please retry.');
     } finally {
@@ -402,12 +489,16 @@ export function CartCheckoutDrawer({
   };
 
   const handleSandboxPhoneAction = async (action: 'confirm' | 'cancel') => {
-    if (!activeTx) return;
+    if (!activeTx || !currentUser?.emailVerified) return;
     setSubmitting(true);
     try {
+      const idToken = await currentUser.getIdToken();
       const res = await fetch('/api/mpesa/simulate-confirm', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
         body: JSON.stringify({
           checkoutRequestId: activeTx.checkoutRequestId,
           action,
@@ -417,7 +508,7 @@ export function CartCheckoutDrawer({
       if (json.transaction) {
         setActiveTx(json.transaction);
         onTransactionRecorded();
-        if (currentUser?.emailVerified && json.transaction.status !== 'PENDING') {
+        if (json.transaction.status !== 'PENDING') {
           await updateFirestoreTransactionOutcome({
             orderId: json.transaction.orderId,
             transactionId: json.transaction.transactionId,
@@ -437,34 +528,8 @@ export function CartCheckoutDrawer({
     }
   };
 
-  const handleSyncToGoogleAccount = async () => {
-    if (!activeTx) return;
-    try {
-      const user = await signInWithGooglePopup();
-      if (user?.emailVerified) {
-        const synced = await syncOrderAndTransactionToFirestore({
-          orderId: activeTx.orderId,
-          customerName: activeTx.customerName,
-          customerPhone: activeTx.phoneNumber,
-          fulfilmentMethod: activeTx.fulfilmentMethod,
-          deliveryArea: activeTx.deliveryArea,
-          paymentMethod: activeTx.paymentMethod,
-          subtotalKes: Math.max(0, activeTx.amountKes - (activeTx.fulfilmentMethod === 'boda' ? 250 : 0)),
-          deliveryFeeKes: activeTx.fulfilmentMethod === 'boda' ? 250 : 0,
-          totalKes: activeTx.amountKes,
-          itemsCount: 1,
-          itemsSummary: activeTx.itemsSummary || 'Uniform Kit',
-          tx: activeTx,
-        });
-        setCloudSynced(synced);
-      }
-    } catch {
-      setErrorMsg('Google sign-in cancelled. Receipt remains saved in shop database.');
-    }
-  };
-
   const handleOpenFiscalReceipt = async () => {
-    if (!activeTx) return;
+    if (!activeTx || !currentUser?.emailVerified) return;
     if (fiscalReceipt && fiscalReceipt.sale.linkedOrderId === activeTx.orderId) {
       setReceiptModalOpen(true);
       return;
@@ -472,7 +537,10 @@ export function CartCheckoutDrawer({
     setLoadingReceipt(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/receipts/order/${encodeURIComponent(activeTx.orderId)}`);
+      const idToken = await currentUser.getIdToken();
+      const res = await fetch(`/api/receipts/order/${encodeURIComponent(activeTx.orderId)}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
       if (!res.ok) {
         setErrorMsg('Fiscal receipt is still generating. Please retry in a moment.');
         return;
@@ -641,28 +709,24 @@ export function CartCheckoutDrawer({
                     <dt className="text-slate-500">Fulfilment</dt>
                     <dd className="font-medium text-slate-900">{activeTx.deliveryArea}</dd>
                   </div>
+                  {(activeTx.customerEmail || currentUser?.email) && (
+                    <div className="col-span-2">
+                      <dt className="text-slate-500">Verified Receipt Email</dt>
+                      <dd className="font-medium text-slate-900">
+                        {activeTx.customerEmail || currentUser?.email}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
               </div>
 
-              {!currentUser && !cloudSynced && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3.5 text-xs">
-                  <span className="text-blue-950">
-                    Want this M-Pesa receipt synced to your personal Google cloud history?
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleSyncToGoogleAccount}
-                    className="cursor-pointer rounded-lg bg-blue-900 px-3 py-1.5 font-semibold text-white hover:bg-blue-800"
-                  >
-                    Sign in with Google
-                  </button>
-                </div>
-              )}
-
-              {(currentUser || cloudSynced) && (
+              {(currentUser?.emailVerified || cloudSynced) && (
                 <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-700">
                   <ShieldCheck className="h-4 w-4" />
-                  <span>Synced securely to Firebase Firestore &amp; Shop Ledger.</span>
+                  <span>
+                    Receipt logged securely with Banana Uniform Centre under{' '}
+                    {currentUser?.email || activeTx.customerEmail}.
+                  </span>
                 </p>
               )}
 
@@ -776,10 +840,109 @@ export function CartCheckoutDrawer({
                 ))}
               </div>
 
+              {/* Step 1: Verified Client Account (Required for Receipt Logging) */}
+              <div className="space-y-2.5">
+                <h3 className="font-display text-sm font-bold text-slate-900">
+                  1. Verified Client Account (Required for Order Receipt)
+                </h3>
+
+                {!currentUser ? (
+                  <div className="rounded-xl border border-[#0B1B42]/20 bg-blue-50/70 p-4 text-xs">
+                    <p className="font-display text-sm font-bold text-[#0B1B42]">
+                      Sign In &amp; Verify Your Email to Order
+                    </p>
+                    <p className="mt-1 leading-relaxed text-slate-700">
+                      Every client order requires a signed-in, verified email account so your M-Pesa
+                      and KRA eTIMS receipt is permanently logged with Banana Uniform Centre.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={authBusy}
+                      onClick={handleClientGoogleSignIn}
+                      className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#0B1B42] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#162C63] disabled:opacity-60"
+                    >
+                      <LogIn className="h-3.5 w-3.5 text-amber-400" />
+                      <span>{authBusy ? 'Signing in...' : 'Sign In with Verified Google Account'}</span>
+                    </button>
+                  </div>
+                ) : !currentUser.emailVerified ? (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs">
+                    <div className="flex items-start gap-2.5">
+                      <MailCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                      <div>
+                        <p className="font-display text-sm font-bold text-amber-950">
+                          Verify Your Email Address to Continue
+                        </p>
+                        <p className="mt-1 leading-relaxed text-amber-900">
+                          Signed in as <span className="font-semibold">{currentUser.email}</span>,
+                          but your email is not yet verified. Open the verification link sent to your
+                          inbox before completing checkout.
+                        </p>
+                        {verificationSent && (
+                          <p className="mt-1.5 font-semibold text-emerald-800">
+                            Verification email sent! Check your inbox or spam folder, then click
+                            Refresh Status.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={authBusy}
+                        onClick={handleSendVerificationEmail}
+                        className="cursor-pointer rounded-lg bg-amber-400 px-3 py-2 font-bold text-[#0B1B42] hover:bg-amber-300 disabled:opacity-60"
+                      >
+                        {verificationSent ? 'Resend Verification Email' : 'Send Verification Email'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={authBusy}
+                        onClick={handleRefreshVerification}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-3 py-2 font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${authBusy ? 'animate-spin' : ''}`} />
+                        <span>I&apos;ve Verified — Refresh</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={authBusy}
+                        onClick={handleClientGoogleSignIn}
+                        className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Switch Account
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" />
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-emerald-950">
+                          Verified Email: {currentUser.email}
+                        </p>
+                        <p className="text-[11px] text-emerald-800">
+                          Order &amp; eTIMS receipt will be logged under your account.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => signOutUser()}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <LogOut className="h-3 w-3" />
+                      <span>Switch</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {/* Fulfilment Toggle */}
               <div className="space-y-2.5">
                 <h3 className="font-display text-sm font-bold text-slate-900">
-                  1. Fulfilment Method
+                  2. Fulfilment Method
                 </h3>
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   <button
@@ -862,7 +1025,7 @@ export function CartCheckoutDrawer({
               {/* Payment Method & Parent Info */}
               <div className="space-y-3">
                 <h3 className="font-display text-sm font-bold text-slate-900">
-                  2. Parent Details &amp; Payment Method
+                  3. Parent Details &amp; Payment Method
                 </h3>
 
                 <div className="grid grid-cols-3 gap-2">
@@ -989,34 +1152,52 @@ export function CartCheckoutDrawer({
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={handleCheckout}
-              className="flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#0B1B42] px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#162C63] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {submitting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Processing...</span>
-                </>
-              ) : paymentMethod === 'mpesa' ? (
-                <>
-                  <Smartphone className="h-4 w-4 text-amber-400" />
-                  <span>Send M-Pesa Express STK Push ({formatKes(totalKes)})</span>
-                </>
-              ) : paymentMethod === 'card' ? (
-                <>
-                  <CreditCard className="h-4 w-4 text-amber-400" />
-                  <span>Pay with Card ({formatKes(totalKes)})</span>
-                </>
-              ) : (
-                <>
-                  <MessageCircle className="h-4 w-4 text-amber-400" />
-                  <span>Send Order via WhatsApp ({formatKes(totalKes)})</span>
-                </>
-              )}
-            </button>
+            {!isVerifiedClient ? (
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={currentUser ? handleRefreshVerification : handleClientGoogleSignIn}
+                className="flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-3 text-sm font-bold text-[#0B1B42] transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <LogIn className="h-4 w-4" />
+                <span>
+                  {authBusy
+                    ? 'Checking Verification...'
+                    : currentUser
+                      ? 'Verify Email Above to Place Order'
+                      : 'Sign In with Google to Place Order'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleCheckout}
+                className="flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#0B1B42] px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-[#162C63] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Processing...</span>
+                  </>
+                ) : paymentMethod === 'mpesa' ? (
+                  <>
+                    <Smartphone className="h-4 w-4 text-amber-400" />
+                    <span>Send M-Pesa Express STK Push ({formatKes(totalKes)})</span>
+                  </>
+                ) : paymentMethod === 'card' ? (
+                  <>
+                    <CreditCard className="h-4 w-4 text-amber-400" />
+                    <span>Pay with Card ({formatKes(totalKes)})</span>
+                  </>
+                ) : (
+                  <>
+                    <MessageCircle className="h-4 w-4 text-amber-400" />
+                    <span>Send Order via WhatsApp ({formatKes(totalKes)})</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         )}
       </div>

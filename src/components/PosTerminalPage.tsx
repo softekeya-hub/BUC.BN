@@ -315,7 +315,7 @@ export function PosTerminalPage({
     try {
       const res = await fetch('/api/mpesa/stkpush', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           phone: customerPhone,
           amountKes: paymentMethod === 'SPLIT' ? splitMpesaNum : cartTotals.total,
@@ -350,7 +350,7 @@ export function PosTerminalPage({
     try {
       const res = await fetch('/api/mpesa/simulate-confirm', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           checkoutRequestId: stkPendingCheckoutId,
           action: 'confirm',

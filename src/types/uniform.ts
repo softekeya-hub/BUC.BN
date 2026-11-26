@@ -79,6 +79,7 @@ export interface MpesaTransactionRecord {
   orderId: string;
   userId: string;
   customerName: string;
+  customerEmail?: string;
   merchantRequestId: string;
   checkoutRequestId: string;
   phoneNumber: string;
@@ -202,6 +203,7 @@ export interface FiscalSaleRecord {
   userId: string;
   cashierName: string;
   customerName: string;
+  customerEmail?: string;
   customerPhone: string;
   customerKraPin?: string;
   fulfilmentMethod?: FulfilmentMethod;

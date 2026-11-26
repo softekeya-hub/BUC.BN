@@ -200,7 +200,7 @@ async function getFirebasePublicCerts(): Promise<Record<string, string>> {
   return certs;
 }
 
-export async function verifyFirebaseStaffIdToken(
+export async function verifyFirebaseUserIdToken(
   idToken: string,
   expectedProjectId: string
 ): Promise<{ uid: string; email: string; name: string } | null> {
@@ -237,16 +237,31 @@ export async function verifyFirebaseStaffIdToken(
     if (payload.aud !== expectedProjectId) return null;
     if (payload.iss !== `https://securetoken.google.com/${expectedProjectId}`) return null;
     if (!payload.sub || !payload.exp || payload.exp < nowSec) return null;
-    if (!payload.email_verified || payload.email !== STAFF_ADMIN_EMAIL) return null;
+    if (!payload.email_verified || typeof payload.email !== 'string' || !payload.email.trim()) {
+      return null;
+    }
 
     return {
       uid: payload.sub,
-      email: payload.email,
-      name: payload.name || 'Banana Hill Shop Admin',
+      email: payload.email.trim(),
+      name: payload.name || 'Verified Customer',
     };
   } catch {
     return null;
   }
+}
+
+export async function verifyFirebaseStaffIdToken(
+  idToken: string,
+  expectedProjectId: string
+): Promise<{ uid: string; email: string; name: string } | null> {
+  const verified = await verifyFirebaseUserIdToken(idToken, expectedProjectId);
+  if (!verified || verified.email !== STAFF_ADMIN_EMAIL) return null;
+  return {
+    uid: verified.uid,
+    email: verified.email,
+    name: verified.name === 'Verified Customer' ? 'Banana Hill Shop Admin' : verified.name,
+  };
 }
 
 // ==========================================
@@ -495,6 +510,7 @@ export interface CreateFiscalizedSaleInput {
   userId?: string;
   cashierName: string;
   customerName?: string;
+  customerEmail?: string;
   customerPhone?: string;
   customerKraPin?: string;
   fulfilmentMethod?: 'pickup' | 'boda';
@@ -878,6 +894,7 @@ export async function createFiscalizedSale(
     userId: input.userId || (input.source === 'POS_WALKIN' ? 'pos_counter' : 'guest_parent'),
     cashierName: input.cashierName.slice(0, 100),
     customerName: (input.customerName || 'Walk-In Customer').slice(0, 120),
+    customerEmail: input.customerEmail?.trim().slice(0, 160) || undefined,
     customerPhone: (input.customerPhone || '').slice(0, 20),
     customerKraPin: cleanKraPin,
     fulfilmentMethod: input.fulfilmentMethod,
@@ -994,6 +1011,7 @@ export function getFiscalSales(filters?: {
       (s) =>
         s.receiptNumber.toLowerCase().includes(q) ||
         s.customerName.toLowerCase().includes(q) ||
+        (s.customerEmail || '').toLowerCase().includes(q) ||
         s.customerPhone.toLowerCase().includes(q) ||
         (s.customerKraPin || '').toLowerCase().includes(q) ||
         (s.kraControlUnitInvoiceNumber || '').toLowerCase().includes(q) ||
@@ -1095,6 +1113,7 @@ export function buildKraCsvExport(): string {
     'Channel',
     'Cashier',
     'Customer Name',
+    'Customer Email',
     'Customer KRA PIN',
     'Payment Method',
     'Payment Ref',
@@ -1122,6 +1141,7 @@ export function buildKraCsvExport(): string {
       s.source,
       s.cashierName,
       s.customerName,
+      s.customerEmail || '',
       s.customerKraPin || '',
       s.paymentMethod,
       s.paymentRef,

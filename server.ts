@@ -23,6 +23,7 @@ import {
   updateOnlinePackingAndPrint,
   updateShopTaxObligation,
   verifyFirebaseStaffIdToken,
+  verifyFirebaseUserIdToken,
   verifyStaffPasscode,
   verifyStaffSessionToken,
   type SaleLineInput,
@@ -52,6 +53,7 @@ export interface ServerTransactionRecord {
   orderId: string;
   userId: string;
   customerName: string;
+  customerEmail?: string;
   merchantRequestId: string;
   checkoutRequestId: string;
   phoneNumber: string;
@@ -183,6 +185,41 @@ function requireStaffAuth(req: StaffRequest, res: Response, next: NextFunction):
   next();
 }
 
+interface AuthenticatedCaller {
+  kind: 'staff' | 'client';
+  uid: string;
+  email: string;
+  name: string;
+}
+
+async function authenticateOrderOrStaffCaller(req: Request): Promise<AuthenticatedCaller | null> {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) return null;
+
+  const staff = verifyStaffSessionToken(token);
+  if (staff) {
+    return {
+      kind: 'staff',
+      uid: staff.sub,
+      email: staff.email,
+      name: staff.name,
+    };
+  }
+
+  const verifiedUser = await verifyFirebaseUserIdToken(token, getFirebaseProjectId());
+  if (verifiedUser) {
+    return {
+      kind: 'client',
+      uid: verifiedUser.uid,
+      email: verifiedUser.email,
+      name: verifiedUser.name,
+    };
+  }
+
+  return null;
+}
+
 async function finalizeOnlineSaleFiscalization(tx: ServerTransactionRecord) {
   const fiscalSale = await createFiscalizedSale({
     source: 'ONLINE',
@@ -190,6 +227,7 @@ async function finalizeOnlineSaleFiscalization(tx: ServerTransactionRecord) {
     userId: tx.userId,
     cashierName: 'Online Web Storefront',
     customerName: tx.customerName,
+    customerEmail: tx.customerEmail,
     customerPhone: tx.phoneNumber,
     fulfilmentMethod: tx.fulfilmentMethod,
     deliveryArea: tx.deliveryArea,
@@ -226,11 +264,19 @@ async function startServer() {
   });
 
   // ==========================================
-  // Public Storefront M-Pesa & Order Endpoints
+  // Authenticated Buyer & Storefront M-Pesa / Order Endpoints
   // ==========================================
 
   app.post('/api/mpesa/stkpush', async (req, res) => {
     try {
+      const caller = await authenticateOrderOrStaffCaller(req);
+      if (!caller) {
+        res.status(401).json({
+          error: 'Please sign in and verify your email address before placing an order.',
+        });
+        return;
+      }
+
       const {
         phone,
         amountKes,
@@ -342,8 +388,12 @@ async function startServer() {
       const record: ServerTransactionRecord = {
         transactionId,
         orderId: cleanOrderId,
-        userId: String(userId || 'guest_parent').replace(/[^a-zA-Z0-9_-]/g, ''),
-        customerName: String(customerName || 'Parent / Guardian').slice(0, 120),
+        userId:
+          caller.kind === 'client'
+            ? caller.uid
+            : String(userId || caller.uid).replace(/[^a-zA-Z0-9_-]/g, ''),
+        customerName: String(customerName || caller.name || 'Parent / Guardian').slice(0, 120),
+        customerEmail: caller.kind === 'client' ? caller.email.slice(0, 160) : undefined,
         merchantRequestId,
         checkoutRequestId,
         phoneNumber: normalizedPhone,
@@ -454,6 +504,12 @@ async function startServer() {
   // Sandbox confirmation / cancellation endpoint
   app.post('/api/mpesa/simulate-confirm', async (req, res) => {
     try {
+      const caller = await authenticateOrderOrStaffCaller(req);
+      if (!caller) {
+        res.status(401).json({ error: 'Authentication required to confirm transaction.' });
+        return;
+      }
+
       const { checkoutRequestId, action } = req.body as {
         checkoutRequestId?: string;
         action?: 'confirm' | 'cancel';
@@ -472,6 +528,15 @@ async function startServer() {
       }
 
       const tx = store.transactions[idx];
+      if (
+        caller.kind === 'client' &&
+        caller.email !== STAFF_ADMIN_EMAIL &&
+        tx.userId !== caller.uid
+      ) {
+        res.status(403).json({ error: 'Access denied for this transaction.' });
+        return;
+      }
+
       if (tx.mode === 'live_daraja') {
         res.status(400).json({ error: 'Cannot simulate confirmation for live Daraja transactions.' });
         return;
@@ -508,13 +573,27 @@ async function startServer() {
   });
 
   // Query transaction status by CheckoutRequestID
-  app.get('/api/mpesa/query/:checkoutRequestId', (req, res) => {
+  app.get('/api/mpesa/query/:checkoutRequestId', async (req, res) => {
+    const caller = await authenticateOrderOrStaffCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
     const store = ensureStore();
     const tx = store.transactions.find(
       (t) => t.checkoutRequestId === req.params.checkoutRequestId
     );
     if (!tx) {
       res.status(404).json({ error: 'Transaction not found.' });
+      return;
+    }
+    if (
+      caller.kind === 'client' &&
+      caller.email !== STAFF_ADMIN_EMAIL &&
+      tx.userId !== caller.uid
+    ) {
+      res.status(403).json({ error: 'Access denied for this transaction.' });
       return;
     }
     const fiscalSale = tx.fiscalSaleId
@@ -526,6 +605,14 @@ async function startServer() {
   // Log Card or WhatsApp orders -> Card orders route immediately through createFiscalizedSale()
   app.post('/api/orders', async (req, res) => {
     try {
+      const caller = await authenticateOrderOrStaffCaller(req);
+      if (!caller) {
+        res.status(401).json({
+          error: 'Please sign in and verify your email address before placing an order.',
+        });
+        return;
+      }
+
       const {
         orderId,
         userId,
@@ -561,8 +648,12 @@ async function startServer() {
       const record: ServerTransactionRecord = {
         transactionId: `tx_${crypto.randomBytes(6).toString('hex')}`,
         orderId: cleanOrderId,
-        userId: String(userId || 'guest_parent').replace(/[^a-zA-Z0-9_-]/g, ''),
-        customerName: String(customerName || 'Parent / Guardian').slice(0, 120),
+        userId:
+          caller.kind === 'client'
+            ? caller.uid
+            : String(userId || caller.uid).replace(/[^a-zA-Z0-9_-]/g, ''),
+        customerName: String(customerName || caller.name || 'Parent / Guardian').slice(0, 120),
+        customerEmail: caller.kind === 'client' ? caller.email.slice(0, 160) : undefined,
         merchantRequestId: `ORD-${method.toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
         checkoutRequestId: `ORD_${timestamp}_${crypto.randomInt(1000, 9999)}`,
         phoneNumber: normalizedPhone,
@@ -613,17 +704,45 @@ async function startServer() {
     }
   });
 
-  // Fetch all logged M-Pesa/Card/WhatsApp transactions
-  app.get('/api/mpesa/transactions', (_req, res) => {
+  // Fetch logged M-Pesa/Card/WhatsApp transactions (scoped to signed-in user; admin sees all)
+  app.get('/api/mpesa/transactions', async (req, res) => {
+    const caller = await authenticateOrderOrStaffCaller(req);
+    if (!caller) {
+      res.status(401).json({
+        error: 'Please sign in with a verified email account to view your orders and receipts.',
+      });
+      return;
+    }
     const store = ensureStore();
-    res.json({ transactions: store.transactions });
+    if (caller.kind === 'staff' || caller.email === STAFF_ADMIN_EMAIL) {
+      res.json({ transactions: store.transactions });
+      return;
+    }
+    res.json({
+      transactions: store.transactions.filter((t) => t.userId === caller.uid),
+    });
   });
 
-  // Public receipt lookup by online orderId or saleId (used for downloading/printing online PDF receipts)
-  app.get('/api/receipts/order/:orderId', (req, res) => {
+  // Receipt lookup by online orderId or saleId (owner-scoped to buyer or staff)
+  app.get('/api/receipts/order/:orderId', async (req, res) => {
+    const caller = await authenticateOrderOrStaffCaller(req);
+    if (!caller) {
+      res.status(401).json({
+        error: 'Please sign in with a verified email account to view your receipt.',
+      });
+      return;
+    }
     const sale = getFiscalSaleByOrderOrId(req.params.orderId);
     if (!sale) {
       res.status(404).json({ error: 'Fiscal receipt not found for this order.' });
+      return;
+    }
+    if (
+      caller.kind === 'client' &&
+      caller.email !== STAFF_ADMIN_EMAIL &&
+      sale.userId !== caller.uid
+    ) {
+      res.status(403).json({ error: 'Access denied for this receipt.' });
       return;
     }
     res.json({ sale, taxConfig: getShopTaxConfig() });

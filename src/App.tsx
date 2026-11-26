@@ -62,15 +62,24 @@ interface GenderUniformCardEntry {
   kitTotalKes: number;
 }
 
-function normalizeRoute(pathname: string): AppRoute {
-  if (pathname === '/pos' || pathname.startsWith('/pos/')) return '/pos';
-  if (pathname === '/admin/etims' || pathname.startsWith('/admin/etims/')) return '/admin/etims';
+function normalizeRoute(pathname: string, hash = ''): AppRoute {
+  if (pathname === '/pos' || pathname.startsWith('/pos/') || hash === '#/pos') return '/pos';
+  if (
+    pathname === '/admin/etims' ||
+    pathname.startsWith('/admin/etims/') ||
+    hash === '#/admin/etims'
+  ) {
+    return '/admin/etims';
+  }
   return '/';
 }
 
 export default function App() {
   const [route, setRoute] = useState<AppRoute>(() =>
-    normalizeRoute(typeof window !== 'undefined' ? window.location.pathname : '/')
+    normalizeRoute(
+      typeof window !== 'undefined' ? window.location.pathname : '/',
+      typeof window !== 'undefined' ? window.location.hash : ''
+    )
   );
   const [staffSession, setStaffSession] = useState<StaffSession | null>(null);
 
@@ -112,13 +121,23 @@ export default function App() {
   const verifiedRouteSessionRef = useRef<string | null>(null);
   const [manualLock, setManualLock] = useState(false);
 
+  const [, setAuthRevision] = useState(0);
+  const handleUserStateChanged = () => {
+    setCurrentUser(auth.currentUser);
+    setAuthRevision((r) => r + 1);
+  };
+
   useEffect(() => {
     const onPopState = () => {
       verifiedRouteSessionRef.current = null;
-      setRoute(normalizeRoute(window.location.pathname));
+      setRoute(normalizeRoute(window.location.pathname, window.location.hash));
     };
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('hashchange', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('hashchange', onPopState);
+    };
   }, []);
 
   const navigateTo = (nextRoute: AppRoute, hash?: string) => {
@@ -1223,12 +1242,15 @@ export default function App() {
         onRemoveItem={handleRemoveCartItem}
         onClearCart={() => setCart([])}
         onTransactionRecorded={() => {}}
+        onUserStateChanged={handleUserStateChanged}
       />
 
       <TransactionsModal
         open={ledgerOpen}
         currentUser={currentUser}
         onClose={() => setLedgerOpen(false)}
+        onNavigatePortal={(portalRoute) => navigateTo(portalRoute)}
+        onUserStateChanged={handleUserStateChanged}
       />
     </div>
   );

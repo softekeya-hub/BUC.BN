@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  sendEmailVerification,
   signInWithPopup,
   signOut,
   type User,
@@ -130,6 +131,45 @@ export async function signInWithGooglePopup(): Promise<User> {
 
 export async function signOutUser(): Promise<void> {
   await signOut(auth);
+}
+
+export async function sendClientEmailVerification(user: User): Promise<void> {
+  await sendEmailVerification(user);
+}
+
+export async function refreshVerifiedUserState(user: User): Promise<User> {
+  await user.reload();
+  const refreshed = auth.currentUser || user;
+  if (refreshed.emailVerified) {
+    const userPath = `users/${refreshed.uid}`;
+    try {
+      await setDoc(
+        doc(db, 'users', refreshed.uid),
+        {
+          uid: refreshed.uid,
+          displayName: (refreshed.displayName || 'Parent').slice(0, 120),
+          email: (refreshed.email || '').slice(0, 160),
+          phoneNumber: (refreshed.phoneNumber || '').slice(0, 20),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (error) {
+      try {
+        await updateDoc(doc(db, 'users', refreshed.uid), {
+          displayName: (refreshed.displayName || 'Parent').slice(0, 120),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (innerError) {
+        handleFirestoreError(innerError, OperationType.WRITE, userPath);
+      }
+      if (error instanceof Error && !error.message.includes('permission')) {
+        throw error;
+      }
+    }
+  }
+  return refreshed;
 }
 
 export async function syncOrderAndTransactionToFirestore(params: {

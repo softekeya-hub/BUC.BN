@@ -172,6 +172,7 @@ export function AdminEtimsPage({
         return (
           s.receiptNumber.toLowerCase().includes(q) ||
           s.customerName.toLowerCase().includes(q) ||
+          (s.customerEmail || '').toLowerCase().includes(q) ||
           (s.customerKraPin || '').toLowerCase().includes(q) ||
           (s.kraControlUnitInvoiceNumber || '').toLowerCase().includes(q) ||
           s.paymentRef.toLowerCase().includes(q) ||
@@ -516,6 +517,9 @@ export function AdminEtimsPage({
                       </td>
                       <td className="px-3.5 py-3">
                         <span className="block font-medium text-slate-900">{s.customerName}</span>
+                        {s.customerEmail && (
+                          <span className="block text-[11px] text-slate-500">{s.customerEmail}</span>
+                        )}
                         <span className="font-mono text-[11px] text-slate-500">
                           {s.customerKraPin ? `PIN: ${s.customerKraPin}` : s.customerPhone || '—'}
                         </span>
