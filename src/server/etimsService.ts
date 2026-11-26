@@ -181,23 +181,30 @@ export function verifyStaffPasscode(passcode: string): boolean {
 // Cache Google's public Firebase x509 certs for RS256 ID token verification
 let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
-async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
   const now = Date.now();
-  if (cachedCerts && now < cachedCerts.expiresAt) {
+  if (!forceRefresh && cachedCerts && now < cachedCerts.expiresAt) {
     return cachedCerts.certs;
   }
-  const res = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
-  );
-  if (!res.ok) {
-    throw new Error('Failed to fetch Firebase public signing certificates.');
+  try {
+    const res = await fetch(
+      'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+      { signal: AbortSignal.timeout(6000) }
+    );
+    if (!res.ok) {
+      if (cachedCerts) return cachedCerts.certs;
+      throw new Error('Failed to fetch Firebase public signing certificates.');
+    }
+    const certs = (await res.json()) as Record<string, string>;
+    const cacheControl = res.headers.get('cache-control') || '';
+    const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+    const maxAgeMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600 * 1000;
+    cachedCerts = { certs, expiresAt: now + maxAgeMs };
+    return certs;
+  } catch (err) {
+    if (cachedCerts) return cachedCerts.certs;
+    throw err;
   }
-  const certs = (await res.json()) as Record<string, string>;
-  const cacheControl = res.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
-  const maxAgeMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600 * 1000;
-  cachedCerts = { certs, expiresAt: now + maxAgeMs };
-  return certs;
 }
 
 export async function verifyFirebaseUserIdToken(
@@ -223,8 +230,12 @@ export async function verifyFirebaseUserIdToken(
     };
 
     if (header.alg !== 'RS256' || !header.kid) return null;
-    const certs = await getFirebasePublicCerts();
-    const cert = certs[header.kid];
+    let certs = await getFirebasePublicCerts();
+    let cert = certs[header.kid];
+    if (!cert) {
+      certs = await getFirebasePublicCerts(true);
+      cert = certs[header.kid];
+    }
     if (!cert) return null;
 
     const verifier = crypto.createVerify('RSA-SHA256');

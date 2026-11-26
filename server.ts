@@ -1023,6 +1023,15 @@ async function startServer() {
     res.send(csv);
   });
 
+  app.use('/api', (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    console.error('API Error:', err);
+    res.status(500).json({ error: 'Unexpected API server error. Please retry.' });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },

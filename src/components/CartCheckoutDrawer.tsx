@@ -285,6 +285,31 @@ export function CartCheckoutDrawer({
     }
   };
 
+  const parseJsonSafe = async <T,>(res: Response): Promise<T & { error?: string }> => {
+    const raw = await res.text();
+    try {
+      return JSON.parse(raw) as T & { error?: string };
+    } catch {
+      return {
+        error: `Gateway returned HTTP ${res.status}. Please refresh the page and retry.`,
+      } as T & { error?: string };
+    }
+  };
+
+  const fetchWithRetryOnce = async (url: string, init: RequestInit): Promise<Response> => {
+    try {
+      const res = await fetch(url, init);
+      if (res.status >= 502 && res.status <= 504) {
+        await new Promise((r) => setTimeout(r, 600));
+        return fetch(url, init);
+      }
+      return res;
+    } catch {
+      await new Promise((r) => setTimeout(r, 600));
+      return fetch(url, init);
+    }
+  };
+
   const handleCheckout = async () => {
     setErrorMsg(null);
     if (items.length === 0) return;
@@ -307,7 +332,12 @@ export function CartCheckoutDrawer({
       return;
     }
 
-    const idToken = await activeUser.getIdToken(true);
+    let idToken: string;
+    try {
+      idToken = await activeUser.getIdToken(true);
+    } catch {
+      idToken = await activeUser.getIdToken(false);
+    }
     const authHeaders = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
@@ -319,10 +349,36 @@ export function CartCheckoutDrawer({
         ? 'Banana Hill Shop Pickup'
         : `${deliveryArea}${deliveryNotes ? ` (${deliveryNotes})` : ''}`;
 
+    const trySyncFirestore = async (
+      tx: MpesaTransactionRecord,
+      method: 'mpesa' | 'card' | 'whatsapp'
+    ) => {
+      try {
+        const synced = await syncOrderAndTransactionToFirestore({
+          orderId,
+          customerName: cleanName,
+          customerPhone: tx.phoneNumber,
+          fulfilmentMethod: fulfilment,
+          deliveryArea: areaLabel,
+          paymentMethod: method,
+          subtotalKes,
+          deliveryFeeKes,
+          totalKes,
+          itemsCount: items.reduce((s, i) => s + i.quantity, 0),
+          itemsSummary: itemsSummaryText,
+          tx,
+        });
+        setCloudSynced(synced);
+      } catch (err) {
+        console.warn('Firestore cloud sync warning:', err);
+        setCloudSynced(false);
+      }
+    };
+
     if (paymentMethod === 'whatsapp') {
       setSubmitting(true);
       try {
-        const res = await fetch('/api/orders', {
+        const res = await fetchWithRetryOnce('/api/orders', {
           method: 'POST',
           headers: authHeaders,
           body: JSON.stringify({
@@ -339,35 +395,18 @@ export function CartCheckoutDrawer({
             deliveryFeeKes,
           }),
         });
-        const json = (await res.json()) as {
-          transaction?: MpesaTransactionRecord;
-          error?: string;
-        };
+        const json = await parseJsonSafe<{ transaction?: MpesaTransactionRecord }>(res);
         if (!res.ok || !json.transaction) {
           setErrorMsg(json.error || 'Could not log WhatsApp order.');
           return;
         }
         setActiveTx(json.transaction);
         onTransactionRecorded();
-        const synced = await syncOrderAndTransactionToFirestore({
-          orderId,
-          customerName: cleanName,
-          customerPhone: json.transaction.phoneNumber,
-          fulfilmentMethod: fulfilment,
-          deliveryArea: areaLabel,
-          paymentMethod: 'whatsapp',
-          subtotalKes,
-          deliveryFeeKes,
-          totalKes,
-          itemsCount: items.reduce((s, i) => s + i.quantity, 0),
-          itemsSummary: itemsSummaryText,
-          tx: json.transaction,
-        });
-        setCloudSynced(synced);
+        await trySyncFirestore(json.transaction, 'whatsapp');
         const encoded = encodeURIComponent(buildWhatsAppText());
         window.location.assign(`https://wa.me/254703919406?text=${encoded}`);
       } catch {
-        setErrorMsg('Could not prepare WhatsApp order. Please call +254 703 919406.');
+        setErrorMsg('Could not prepare WhatsApp order. Please refresh or call +254 703 919406.');
       } finally {
         setSubmitting(false);
       }
@@ -377,7 +416,7 @@ export function CartCheckoutDrawer({
     if (paymentMethod === 'card') {
       setSubmitting(true);
       try {
-        const res = await fetch('/api/orders', {
+        const res = await fetchWithRetryOnce('/api/orders', {
           method: 'POST',
           headers: authHeaders,
           body: JSON.stringify({
@@ -394,35 +433,20 @@ export function CartCheckoutDrawer({
             deliveryFeeKes,
           }),
         });
-        const json = (await res.json()) as {
+        const json = await parseJsonSafe<{
           transaction?: MpesaTransactionRecord;
           fiscalSale?: FiscalSaleRecord | null;
-          error?: string;
-        };
+        }>(res);
         if (!res.ok || !json.transaction) {
           setErrorMsg(json.error || 'Card checkout failed.');
           return;
         }
         setActiveTx(json.transaction);
         onTransactionRecorded();
-        const synced = await syncOrderAndTransactionToFirestore({
-          orderId,
-          customerName: cleanName,
-          customerPhone: json.transaction.phoneNumber,
-          fulfilmentMethod: fulfilment,
-          deliveryArea: areaLabel,
-          paymentMethod: 'card',
-          subtotalKes,
-          deliveryFeeKes,
-          totalKes,
-          itemsCount: items.reduce((s, i) => s + i.quantity, 0),
-          itemsSummary: itemsSummaryText,
-          tx: json.transaction,
-        });
-        setCloudSynced(synced);
+        await trySyncFirestore(json.transaction, 'card');
         onClearCart();
       } catch {
-        setErrorMsg('Unable to process card checkout.');
+        setErrorMsg('Unable to reach checkout server. Please refresh the page and retry.');
       } finally {
         setSubmitting(false);
       }
@@ -437,7 +461,7 @@ export function CartCheckoutDrawer({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/mpesa/stkpush', {
+      const res = await fetchWithRetryOnce('/api/mpesa/stkpush', {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
@@ -454,10 +478,9 @@ export function CartCheckoutDrawer({
           accountReference: groupedCart[0]?.[1].schoolName.slice(0, 18) || orderId,
         }),
       });
-      const json = (await res.json()) as {
-        error?: string;
+      const json = await parseJsonSafe<{
         transaction?: MpesaTransactionRecord;
-      };
+      }>(res);
       if (!res.ok || !json.transaction) {
         setErrorMsg(json.error || 'Failed to initiate M-Pesa STK Push.');
         return;
@@ -465,24 +488,11 @@ export function CartCheckoutDrawer({
 
       setActiveTx(json.transaction);
       onTransactionRecorded();
-
-      const synced = await syncOrderAndTransactionToFirestore({
-        orderId,
-        customerName: cleanName,
-        customerPhone: json.transaction.phoneNumber,
-        fulfilmentMethod: fulfilment,
-        deliveryArea: areaLabel,
-        paymentMethod: 'mpesa',
-        subtotalKes,
-        deliveryFeeKes,
-        totalKes,
-        itemsCount: items.reduce((s, i) => s + i.quantity, 0),
-        itemsSummary: itemsSummaryText,
-        tx: json.transaction,
-      });
-      setCloudSynced(synced);
+      await trySyncFirestore(json.transaction, 'mpesa');
     } catch {
-      setErrorMsg('Network error reaching M-Pesa gateway. Please retry.');
+      setErrorMsg(
+        'Could not connect to the M-Pesa gateway. Refresh the page and retry (or pause any browser request-interceptor extensions).'
+      );
     } finally {
       setSubmitting(false);
     }
