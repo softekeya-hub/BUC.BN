@@ -39,7 +39,7 @@ export function Header({
       </div>
 
       <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/92 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:h-16 sm:gap-8 sm:px-6 lg:px-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <a
             href="#top"
@@ -47,15 +47,15 @@ export function Header({
               e.preventDefault();
               onNavigateRoute('/', '#top');
             }}
-            className="flex items-center gap-3 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0B1B42]"
+            className="flex min-w-0 items-center gap-2.5 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0B1B42]"
           >
             <img
               src="/assets/aistudio/image_89c10cc6.png"
               alt="Banana Uniform Centre crest"
               referrerPolicy="no-referrer"
-              className="h-9 w-9 rounded-lg bg-[#0B1B42] object-contain p-1 shadow-xs"
+              className="h-8 w-8 shrink-0 rounded-lg bg-[#0B1B42] object-contain p-1 shadow-xs sm:h-9 sm:w-9"
             />
-            <span className="font-display text-lg font-semibold tracking-tight text-slate-900 sm:text-xl">
+            <span className="truncate font-display text-base font-semibold tracking-tight text-slate-900 sm:text-xl">
               Banana Uniform Centre
             </span>
           </a>
@@ -80,21 +80,21 @@ export function Header({
               }}
               className="whitespace-nowrap shrink-0 transition-colors duration-150 hover:text-[#0B1B42] hover:underline hover:underline-offset-4"
             >
-              3-Angle Preview
+              Uniform Photos
             </a>
             <button
               type="button"
               onClick={onOpenSizeGuide}
               className="whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150 hover:text-[#0B1B42] hover:underline hover:underline-offset-4"
             >
-              Size Guide
+              Size Help
             </button>
             <button
               type="button"
               onClick={onOpenLedger}
               className="whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150 hover:text-[#0B1B42] hover:underline hover:underline-offset-4"
             >
-              M-Pesa Ledger
+              My Orders
             </button>
             <a
               href="#visit-store"
@@ -104,7 +104,7 @@ export function Header({
               }}
               className="whitespace-nowrap shrink-0 transition-colors duration-150 hover:text-[#0B1B42] hover:underline hover:underline-offset-4"
             >
-              Visit Store
+              Shop Location
             </a>
           </nav>
 
@@ -113,10 +113,10 @@ export function Header({
             <button
               type="button"
               onClick={onOpenCart}
-              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg bg-[#0B1B42] px-4 py-2 text-sm font-semibold text-white transition-all duration-150 hover:bg-[#162C63] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B1B42] whitespace-nowrap shrink-0"
+              className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg bg-[#0B1B42] px-3 py-2 text-xs font-semibold text-white transition-all duration-150 hover:bg-[#162C63] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B1B42] whitespace-nowrap shrink-0 sm:px-4 sm:text-sm"
             >
               <ShoppingBag className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              <span>Cart ({cartCount})</span>
+              <span>Bag ({cartCount})</span>
               {cartCount > 0 && (
                 <span className="hidden font-mono text-xs text-amber-300 tabular-nums sm:inline">
                   · {formatKes(cartTotalKes)}
@@ -128,7 +128,7 @@ export function Header({
               type="button"
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-slate-200 text-slate-700 transition-colors hover:bg-slate-50 lg:hidden"
+              className="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg border border-slate-200 text-slate-700 transition-colors hover:bg-slate-50 lg:hidden"
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
@@ -146,9 +146,9 @@ export function Header({
                   setMobileMenuOpen(false);
                   onNavigateRoute('/', '#schools');
                 }}
-                className="rounded-lg px-3 py-2.5 hover:bg-slate-50"
+                className="flex min-h-11 items-center rounded-lg px-3 py-2.5 hover:bg-slate-50"
               >
-                Schools Directory (30)
+                All 30 Schools
               </a>
               <a
                 href="#uniform-angles"
@@ -157,9 +157,9 @@ export function Header({
                   setMobileMenuOpen(false);
                   onNavigateRoute('/', '#uniform-angles');
                 }}
-                className="rounded-lg px-3 py-2.5 hover:bg-slate-50"
+                className="flex min-h-11 items-center rounded-lg px-3 py-2.5 hover:bg-slate-50"
               >
-                3-Angle Uniform Preview
+                Uniform Photos (Front, Side, Back)
               </a>
               <button
                 type="button"
@@ -167,9 +167,9 @@ export function Header({
                   setMobileMenuOpen(false);
                   onOpenSizeGuide();
                 }}
-                className="rounded-lg px-3 py-2.5 text-left hover:bg-slate-50"
+                className="flex min-h-11 items-center rounded-lg px-3 py-2.5 text-left hover:bg-slate-50"
               >
-                Size Guide &amp; Growth Room
+                Size Help
               </button>
               <button
                 type="button"
@@ -177,9 +177,9 @@ export function Header({
                   setMobileMenuOpen(false);
                   onOpenLedger();
                 }}
-                className="rounded-lg px-3 py-2.5 text-left hover:bg-slate-50"
+                className="flex min-h-11 items-center rounded-lg px-3 py-2.5 text-left hover:bg-slate-50"
               >
-                Orders &amp; M-Pesa Ledger
+                My Orders &amp; Receipts
               </button>
               <a
                 href="#visit-store"
@@ -188,9 +188,9 @@ export function Header({
                   setMobileMenuOpen(false);
                   onNavigateRoute('/', '#visit-store');
                 }}
-                className="rounded-lg px-3 py-2.5 hover:bg-slate-50"
+                className="flex min-h-11 items-center rounded-lg px-3 py-2.5 hover:bg-slate-50"
               >
-                Visit Banana Hill Store
+                Shop Location (Banana Hill)
               </a>
             </div>
           </div>

@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
+  ChevronDown,
   Code2,
   Download,
+  KeyRound,
   LogOut,
   Printer,
   RefreshCw,
@@ -21,6 +24,7 @@ import type {
   ShopTaxConfig,
   TaxObligationMode,
 } from '../types/uniform';
+import { OwnerMobileNav, type OwnerSectionKey } from './OwnerMobileNav';
 import type { StaffSession } from './StaffAuthGate';
 import { ThermalReceipt } from './ThermalReceipt';
 
@@ -28,7 +32,7 @@ interface AdminEtimsPageProps {
   session: StaffSession;
   onLogout: () => void;
   onNavigateHome: () => void;
-  onNavigatePos: () => void;
+  onNavigatePos: (tab?: 'sale' | 'queue' | 'inventory') => void;
 }
 
 export function AdminEtimsPage({
@@ -52,6 +56,14 @@ export function AdminEtimsPage({
   const [selectedReceipt, setSelectedReceipt] = useState<FiscalSaleRecord | null>(null);
   const [selectedPayloadSale, setSelectedPayloadSale] = useState<FiscalSaleRecord | null>(null);
 
+  // Owner self-service Cashier PIN & Guide state
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [pinLockedByEnv, setPinLockedByEnv] = useState(false);
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [savingPin, setSavingPin] = useState(false);
+  const [pinMessage, setPinMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
   const authHeaders = useMemo(
     () => ({
       Authorization: `Bearer ${session.token}`,
@@ -63,9 +75,10 @@ export function AdminEtimsPage({
   const loadDashboard = useCallback(async () => {
     setLoading(true);
     try {
-      const [salesRes, zRes] = await Promise.all([
+      const [salesRes, zRes, authStatusRes] = await Promise.all([
         fetch('/api/etims/sales', { headers: authHeaders }),
         fetch('/api/etims/z-report', { headers: authHeaders }),
+        fetch('/api/pos/auth/status'),
       ]);
       if (salesRes.status === 401 || zRes.status === 401) {
         onLogout();
@@ -82,6 +95,10 @@ export function AdminEtimsPage({
       if (zRes.ok) {
         const zj = (await zRes.json()) as { zReport: DailyZReportRow[] };
         setZReport(zj.zReport || []);
+      }
+      if (authStatusRes.ok) {
+        const st = (await authStatusRes.json()) as { hasEnvPasscode?: boolean };
+        setPinLockedByEnv(Boolean(st.hasEnvPasscode));
       }
     } finally {
       setLoading(false);
@@ -106,7 +123,7 @@ export function AdminEtimsPage({
         failed?: number;
       };
       setBannerMsg(
-        `KRA eTIMS Batch Sync complete: ${json.synced ?? 0} of ${json.attempted ?? 0} queued invoices transmitted.`
+        `Sent ${json.synced ?? 0} of ${json.attempted ?? 0} waiting receipts to KRA.`
       );
       await loadDashboard();
     } finally {
@@ -142,9 +159,9 @@ export function AdminEtimsPage({
       const json = (await res.json()) as { taxConfig: ShopTaxConfig };
       setTaxConfig(json.taxConfig);
       setBannerMsg(
-        `Tax obligation updated to ${
-          mode === 'VAT_16' ? 'Standard 16% VAT (Tax Type B)' : 'Non-VAT / Exempt (Tax Type D)'
-        } for new receipts.`
+        `Saved: New receipts now use ${
+          mode === 'VAT_16' ? '16% VAT (Standard)' : 'No VAT (Exempt)'
+        }.`
       );
     }
   };
@@ -156,11 +173,47 @@ export function AdminEtimsPage({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `banana-uniform-centre-etims-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `banana-uniform-centre-sales-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  };
+
+  const handleUpdatePin = async (e: FormEvent) => {
+    e.preventDefault();
+    setPinMessage(null);
+    if (newPin.trim().length < 4) {
+      setPinMessage({ ok: false, text: 'Enter at least 4 letters or numbers for the new PIN.' });
+      return;
+    }
+    if (newPin !== confirmPin) {
+      setPinMessage({ ok: false, text: 'The two PINs do not match.' });
+      return;
+    }
+    setSavingPin(true);
+    try {
+      const res = await fetch('/api/pos/auth/change-passcode', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ newPasscode: newPin.trim() }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string; message?: string };
+      if (!res.ok) {
+        setPinMessage({ ok: false, text: json.error || 'Could not update Shop PIN.' });
+        return;
+      }
+      setNewPin('');
+      setConfirmPin('');
+      setPinMessage({
+        ok: true,
+        text: 'New Cashier Shop PIN saved! Your staff can use it right away to open the till.',
+      });
+    } catch {
+      setPinMessage({ ok: false, text: 'Network error saving PIN. Please retry.' });
+    } finally {
+      setSavingPin(false);
+    }
   };
 
   const filteredSales = useMemo(() => {
@@ -185,113 +238,130 @@ export function AdminEtimsPage({
 
   const kpis = useMemo(() => {
     let gross = 0;
-    let taxable = 0;
+    let cashTotal = 0;
+    let mpesaTotal = 0;
     let vat = 0;
     let synced = 0;
     let pendingOrFailed = 0;
+    let unprintedOnline = 0;
     for (const s of sales) {
       gross += s.totalAmountKes;
-      taxable += s.taxableAmountKes;
       vat += s.vatAmountKes;
+      if (s.paymentMethod === 'CASH') cashTotal += s.totalAmountKes;
+      else if (s.paymentMethod === 'MPESA') mpesaTotal += s.totalAmountKes;
+      else if (s.paymentMethod === 'SPLIT' && s.splitDetails) {
+        cashTotal += s.splitDetails.cashKes;
+        mpesaTotal += s.splitDetails.mpesaKes;
+      }
       if (s.etimsStatus === 'SYNCED') synced += 1;
       else pendingOrFailed += 1;
+      if (s.source === 'ONLINE' && s.printedCount === 0) unprintedOnline += 1;
     }
-    return { gross, taxable, vat, synced, pendingOrFailed };
+    return { gross, cashTotal, mpesaTotal, vat, synced, pendingOrFailed, unprintedOnline };
   }, [sales]);
+
+  const handleMobileNav = (section: OwnerSectionKey) => {
+    if (section === 'sell') onNavigatePos('sale');
+    else if (section === 'orders') onNavigatePos('queue');
+    else if (section === 'stock') onNavigatePos('inventory');
+  };
+
+  const isLiveKra = taxConfig?.etimsMode === 'live_oscu';
 
   return (
     <div className="min-h-screen bg-[#F5F6F8] text-slate-900">
-      {/* Top Admin Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#0B1B42] text-white">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-          <div className="flex items-center gap-3">
+      {/* Compact Mobile-Friendly Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#0B1B42] text-white print:hidden">
+        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-2 px-3 sm:h-auto sm:px-6 sm:py-3.5">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={onNavigateHome}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
+              aria-label="Back to Main Website"
+              className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/15 px-2.5 text-xs font-medium text-slate-200 hover:bg-white/10 sm:min-h-9 sm:min-w-0 sm:px-3"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Storefront</span>
+              <ArrowLeft className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline">Main Website</span>
             </button>
-            <div>
-              <h1 className="font-display text-base font-semibold sm:text-lg">
-                KRA eTIMS Compliance &amp; Daily Z-Report Console
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-base font-semibold sm:text-lg">
+                Sales &amp; KRA eTIMS
               </h1>
-              <p className="text-[11px] text-slate-300">
-                {taxConfig?.shopName || 'BANANA UNIFORM CENTRE'} · PIN:{' '}
+              <p className="hidden text-[11px] text-slate-300 sm:block">
+                {taxConfig?.shopName || 'BANANA UNIFORM CENTRE'} · KRA PIN{' '}
                 <span className="font-mono text-amber-300">
                   {taxConfig?.taxpayerPin || 'P051234567X'}
-                </span>{' '}
-                · SCU: <span className="font-mono">{taxConfig?.deviceSerial}</span>
+                </span>
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <div className="flex items-center gap-1.5 text-xs sm:gap-2.5">
             <button
               type="button"
-              onClick={onNavigatePos}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-2 font-bold text-[#0B1B42] hover:bg-amber-300"
+              onClick={() => onNavigatePos('sale')}
+              className="hidden cursor-pointer items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-2 font-bold text-[#0B1B42] hover:bg-amber-300 md:inline-flex"
             >
               <Store className="h-3.5 w-3.5" />
-              <span>Open Walk-In POS</span>
+              <span>Open Shop Till</span>
             </button>
             <button
               type="button"
               onClick={handleDownloadCsv}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3.5 py-2 font-semibold text-white hover:bg-white/20"
+              aria-label="Download Excel Report"
+              className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-2.5 text-white hover:bg-white/20 sm:min-h-9 sm:min-w-0 sm:px-3.5 sm:py-2"
             >
-              <Download className="h-3.5 w-3.5 text-amber-300" />
-              <span>Export KRA CSV</span>
+              <Download className="h-4 w-4 text-amber-300" />
+              <span className="hidden sm:inline font-semibold">Excel (CSV)</span>
             </button>
             <button
               type="button"
               onClick={loadDashboard}
-              aria-label="Refresh eTIMS dashboard"
-              className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-white/15 hover:bg-white/10"
+              aria-label="Refresh sales"
+              className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-lg border border-white/15 hover:bg-white/10 sm:min-h-9 sm:min-w-9"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
               onClick={onLogout}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-3 py-2 text-slate-300 hover:bg-white/10 hover:text-white"
+              aria-label="Sign out"
+              className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-lg border border-white/15 px-2.5 text-slate-300 hover:bg-white/10 hover:text-white sm:min-h-9 sm:min-w-0 sm:px-3 sm:py-2"
             >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Sign Out</span>
+              <LogOut className="h-4 w-4" />
+              <span className="hidden sm:inline">Sign Out</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1440px] space-y-6 p-4 sm:p-6">
+      <main className="mx-auto max-w-[1440px] space-y-5 p-3 pb-24 sm:space-y-6 sm:p-6 md:pb-8">
         {bannerMsg && (
-          <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-950">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-950">
             <span>{bannerMsg}</span>
             <button
               type="button"
               onClick={() => setBannerMsg(null)}
-              className="cursor-pointer font-semibold underline"
+              className="min-h-9 shrink-0 cursor-pointer px-2 font-semibold underline"
             >
-              Dismiss
+              OK
             </button>
           </div>
         )}
 
-        {/* Offline Queue Alert & Batch Transmit */}
+        {/* Waiting KRA Receipts Alert (Big 1-Tap Fix) */}
         {kpis.pendingOrFailed > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-4">
-            <div className="flex items-center gap-3">
-              <AlertTriangle className="h-5 w-5 shrink-0 text-amber-700" />
+          <div className="flex flex-col justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 sm:flex-row sm:items-center sm:px-5">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
               <div>
                 <p className="font-display text-sm font-semibold text-amber-950">
                   {kpis.pendingOrFailed}{' '}
-                  {kpis.pendingOrFailed === 1 ? 'invoice is' : 'invoices are'} queued in VSCU
-                  Offline Mode or awaiting KRA retry
+                  {kpis.pendingOrFailed === 1 ? 'receipt is' : 'receipts are'} waiting to be sent
+                  to KRA
                 </p>
-                <p className="text-xs text-amber-900">
-                  Click Batch Sync once internet connectivity is restored to obtain KRA Control
-                  Unit invoice numbers and signatures.
+                <p className="mt-0.5 text-xs text-amber-900">
+                  When the shop is back online, tap the button below to send them to KRA together.
                 </p>
               </div>
             </div>
@@ -299,303 +369,597 @@ export function AdminEtimsPage({
               type="button"
               disabled={syncingBatch}
               onClick={handleBatchSync}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#0B1B42] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#162C63] disabled:opacity-50"
+              className="inline-flex min-h-11 w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#0B1B42] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#162C63] disabled:opacity-50 sm:w-auto"
             >
-              <Send className="h-3.5 w-3.5 text-amber-400" />
-              <span>{syncingBatch ? 'Syncing with KRA...' : 'Batch Sync Queued Invoices'}</span>
+              <Send className="h-4 w-4 text-amber-400" />
+              <span>{syncingBatch ? 'Sending...' : 'Send All to KRA Now'}</span>
             </button>
           </div>
         )}
 
-        {/* KPI & Tax Configuration Strip */}
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200">
-            <p className="text-xs text-slate-500">Total Fiscalized Sales</p>
-            <p className="mt-1 font-mono text-xl font-bold text-[#0B1B42] tabular-nums">
+        {/* 4 Clean KPI Cards (2x2 on Phone, 4-col on Desktop) */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+          <div className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200 sm:p-5">
+            <p className="text-xs text-slate-500">Total Money Received</p>
+            <p className="mt-1 font-mono text-lg font-bold text-[#0B1B42] tabular-nums sm:text-xl">
               {formatKes(kpis.gross)}
             </p>
-            <p className="mt-1 text-[11px] text-slate-500">{sales.length} total receipts</p>
+            <p className="mt-1 text-[11px] text-slate-500">{sales.length} total sales</p>
           </div>
 
-          <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200">
-            <p className="text-xs text-slate-500">Taxable Net Sales</p>
-            <p className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
-              KES {kpis.taxable.toLocaleString('en-KE', { minimumFractionDigits: 2 })}
+          <div className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200 sm:p-5">
+            <p className="text-xs text-slate-500">Cash vs M-Pesa</p>
+            <p className="mt-1 font-mono text-sm font-bold text-slate-900 tabular-nums sm:text-base">
+              Cash {formatKes(kpis.cashTotal)}
             </p>
-            <p className="mt-1 text-[11px] text-slate-500">Excl. VAT</p>
-          </div>
-
-          <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200">
-            <p className="text-xs text-slate-500">Total Output VAT (16%)</p>
-            <p className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
-              KES {kpis.vat.toLocaleString('en-KE', { minimumFractionDigits: 2 })}
+            <p className="mt-0.5 font-mono text-xs font-semibold text-emerald-700 tabular-nums">
+              M-Pesa {formatKes(kpis.mpesaTotal)}
             </p>
-            <p className="mt-1 text-[11px] text-slate-500">KRA Tax Type B</p>
           </div>
 
-          <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200">
-            <p className="text-xs text-slate-500">KRA eTIMS Sync Health</p>
-            <p className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums">
-              {kpis.synced} Synced
+          <div className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200 sm:p-5">
+            <p className="text-xs text-slate-500">VAT Tax Recorded</p>
+            <p className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums sm:text-xl">
+              KES {kpis.vat.toLocaleString('en-KE', { minimumFractionDigits: 0 })}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500">
+              {taxConfig?.taxObligation === 'NON_VAT' ? 'No VAT mode' : '16% VAT included'}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200 sm:p-5">
+            <p className="text-xs text-slate-500">KRA eTIMS Receipts</p>
+            <p className="mt-1 font-mono text-lg font-bold text-emerald-700 tabular-nums sm:text-xl">
+              {kpis.synced} Sent
             </p>
             <p className="mt-1 text-[11px] text-amber-700">
-              {kpis.pendingOrFailed} Pending / Failed
+              {kpis.pendingOrFailed} Waiting to send
             </p>
-          </div>
-
-          <div className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200">
-            <p className="text-xs font-semibold text-slate-700">Shop KRA Tax Obligation</p>
-            <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1">
-              <button
-                type="button"
-                onClick={() => handleTaxObligationChange('VAT_16')}
-                className={`cursor-pointer rounded-lg py-1.5 text-[11px] font-bold ${
-                  taxConfig?.taxObligation !== 'NON_VAT'
-                    ? 'bg-[#0B1B42] text-white'
-                    : 'text-slate-600'
-                }`}
-              >
-                16% VAT (B)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleTaxObligationChange('NON_VAT')}
-                className={`cursor-pointer rounded-lg py-1.5 text-[11px] font-bold ${
-                  taxConfig?.taxObligation === 'NON_VAT'
-                    ? 'bg-[#0B1B42] text-white'
-                    : 'text-slate-600'
-                }`}
-              >
-                Non-VAT (D)
-              </button>
-            </div>
           </div>
         </div>
 
-        {/* Daily Z-Report Cash vs M-Pesa Reconciliation */}
-        <section className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-lg font-semibold text-slate-900">
-                Daily Z-Report &amp; Payment Reconciliation
+        {/* Simple KRA eTIMS & VAT Control Strip */}
+        <section className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200 sm:p-5">
+          <div className="grid gap-4 lg:grid-cols-12 lg:items-center">
+            <div className="lg:col-span-6">
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                KRA eTIMS Status:{' '}
+                <span className={isLiveKra ? 'text-emerald-700' : 'text-[#1E3A8A]'}>
+                  {isLiveKra ? 'Live KRA Connected' : 'Practice / Test Mode (Safe)'}
+                </span>
               </h2>
-              <p className="text-xs text-slate-500">
-                End-of-day Cash drawer, M-Pesa Paybill/STK, Card, and VAT totals across Walk-In &amp;
-                Online channels.
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                Every sale at the counter or on the website creates a KRA eTIMS receipt
+                automatically. If shop internet goes off, receipts wait safely here until you tap{' '}
+                <strong>Send All to KRA Now</strong>.
               </p>
             </div>
+
+            <div className="lg:col-span-4">
+              <p className="mb-1.5 text-xs font-semibold text-slate-700">
+                Shop Tax Setting (for new receipts)
+              </p>
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1">
+                <button
+                  type="button"
+                  onClick={() => handleTaxObligationChange('VAT_16')}
+                  className={`min-h-11 cursor-pointer rounded-lg px-2 text-xs font-bold transition-colors ${
+                    taxConfig?.taxObligation !== 'NON_VAT'
+                      ? 'bg-[#0B1B42] text-white'
+                      : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  16% VAT
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTaxObligationChange('NON_VAT')}
+                  className={`min-h-11 cursor-pointer rounded-lg px-2 text-xs font-bold transition-colors ${
+                    taxConfig?.taxObligation === 'NON_VAT'
+                      ? 'bg-[#0B1B42] text-white'
+                      : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  No VAT
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-2">
+              <button
+                type="button"
+                onClick={handleDownloadCsv}
+                className="inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-[#0B1B42] hover:bg-slate-50"
+              >
+                <Download className="h-4 w-4 text-amber-600" />
+                <span>Excel Report</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Daily Cash vs M-Pesa Summary (Mobile Cards + Desktop Table) */}
+        <section className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200 sm:p-5">
+          <div className="mb-4">
+            <h2 className="font-display text-lg font-semibold text-slate-900">
+              Daily Money Summary (Cash vs M-Pesa)
+            </h2>
+            <p className="text-xs text-slate-500">
+              Totals combined from both the shop counter and website orders.
+            </p>
           </div>
 
           {zReport.length === 0 ? (
             <p className="py-6 text-center text-xs text-slate-500">
-              Complete a walk-in POS sale or online M-Pesa/Card order to generate today&apos;s
-              Z-Report.
+              No sales yet. Once you sell at the counter or online, daily totals appear here.
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-600">
-                  <tr>
-                    <th className="px-3.5 py-2.5 font-semibold">Date</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Receipts</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Cash</th>
-                    <th className="px-3.5 py-2.5 font-semibold">M-Pesa</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Card</th>
-                    <th className="px-3.5 py-2.5 font-semibold">VAT 16%</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Gross Total</th>
-                    <th className="px-3.5 py-2.5 font-semibold">eTIMS</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                  {zReport.map((row) => (
-                    <tr key={row.date} className="hover:bg-slate-50">
-                      <td className="px-3.5 py-3 font-semibold text-slate-900">{row.date}</td>
-                      <td className="px-3.5 py-3 font-sans text-slate-700">
-                        {row.totalSalesCount} ({row.walkInCount} POS · {row.onlineCount} Web)
-                      </td>
-                      <td className="px-3.5 py-3">{formatKes(row.cashTotalKes)}</td>
-                      <td className="px-3.5 py-3 text-emerald-700">
-                        {formatKes(row.mpesaTotalKes)}
-                      </td>
-                      <td className="px-3.5 py-3">{formatKes(row.cardTotalKes)}</td>
-                      <td className="px-3.5 py-3">KES {row.vatTotalKes.toFixed(2)}</td>
-                      <td className="px-3.5 py-3 font-bold text-[#0B1B42]">
+            <>
+              {/* Mobile Card View */}
+              <div className="space-y-3 md:hidden">
+                {zReport.map((row) => (
+                  <div
+                    key={row.date}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                      <div>
+                        <p className="font-mono font-bold text-slate-900">{row.date}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {row.totalSalesCount} sales · {row.walkInCount} Shop · {row.onlineCount}{' '}
+                          Website
+                        </p>
+                      </div>
+                      <p className="font-mono text-base font-bold text-[#0B1B42] tabular-nums">
                         {formatKes(row.grossTotalKes)}
-                      </td>
-                      <td className="px-3.5 py-3 font-sans">
-                        <span className="text-emerald-700">{row.syncedCount} OK</span>
-                        {row.pendingCount + row.failedCount > 0 && (
-                          <span className="ml-1.5 text-amber-700">
-                            · {row.pendingCount + row.failedCount} Pending
-                          </span>
-                        )}
-                      </td>
+                      </p>
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-3 gap-2 font-mono tabular-nums">
+                      <div>
+                        <span className="block font-sans text-[10px] text-slate-500">Cash</span>
+                        <span className="font-semibold text-slate-900">
+                          {formatKes(row.cashTotalKes)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block font-sans text-[10px] text-slate-500">M-Pesa</span>
+                        <span className="font-semibold text-emerald-700">
+                          {formatKes(row.mpesaTotalKes)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block font-sans text-[10px] text-slate-500">VAT</span>
+                        <span className="font-semibold text-slate-700">
+                          KES {row.vatTotalKes.toFixed(0)}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="mt-2 text-[11px] text-slate-600">
+                      KRA: <span className="font-semibold text-emerald-700">{row.syncedCount} Sent</span>
+                      {row.pendingCount + row.failedCount > 0 && (
+                        <span className="ml-1.5 font-semibold text-amber-700">
+                          · {row.pendingCount + row.failedCount} Waiting
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table View */}
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-3.5 py-2.5 font-semibold">Date</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Number of Sales</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Cash</th>
+                      <th className="px-3.5 py-2.5 font-semibold">M-Pesa</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Card</th>
+                      <th className="px-3.5 py-2.5 font-semibold">VAT Tax</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Total</th>
+                      <th className="px-3.5 py-2.5 font-semibold">KRA Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                    {zReport.map((row) => (
+                      <tr key={row.date} className="hover:bg-slate-50">
+                        <td className="px-3.5 py-3 font-semibold text-slate-900">{row.date}</td>
+                        <td className="px-3.5 py-3 font-sans text-slate-700">
+                          {row.totalSalesCount} ({row.walkInCount} Shop · {row.onlineCount} Website)
+                        </td>
+                        <td className="px-3.5 py-3">{formatKes(row.cashTotalKes)}</td>
+                        <td className="px-3.5 py-3 text-emerald-700">
+                          {formatKes(row.mpesaTotalKes)}
+                        </td>
+                        <td className="px-3.5 py-3">{formatKes(row.cardTotalKes)}</td>
+                        <td className="px-3.5 py-3">KES {row.vatTotalKes.toFixed(2)}</td>
+                        <td className="px-3.5 py-3 font-bold text-[#0B1B42]">
+                          {formatKes(row.grossTotalKes)}
+                        </td>
+                        <td className="px-3.5 py-3 font-sans">
+                          <span className="text-emerald-700">{row.syncedCount} Sent</span>
+                          {row.pendingCount + row.failedCount > 0 && (
+                            <span className="ml-1.5 text-amber-700">
+                              · {row.pendingCount + row.failedCount} Waiting
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </section>
 
-        {/* Full Unified eTIMS Sales & Receipt Ledger */}
-        <section className="rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200">
+        {/* All Receipts (Mobile Cards + Desktop Table) */}
+        <section className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200 sm:p-5">
           <div className="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <h2 className="font-display text-lg font-semibold text-slate-900">
-              All Fiscalized Invoices (Online + Walk-In POS)
+              All Receipts (Shop Till + Website)
             </h2>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
               <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-slate-400 sm:top-2.5 sm:h-3.5 sm:w-3.5" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Receipt #, CU Inv, Buyer PIN..."
-                  className="rounded-lg border border-slate-200 py-1.5 pl-8 pr-3 text-xs focus:border-[#0B1B42] focus:outline-none"
+                  placeholder="Search name, phone, or receipt..."
+                  className="min-h-11 w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-xs focus:border-[#0B1B42] focus:outline-none sm:min-h-9 sm:w-60 sm:pl-8"
                 />
               </div>
 
-              <select
-                value={channelFilter}
-                onChange={(e) =>
-                  setChannelFilter(e.target.value as 'ALL' | 'POS_WALKIN' | 'ONLINE')
-                }
-                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="ALL">All Channels</option>
-                <option value="POS_WALKIN">Walk-In POS</option>
-                <option value="ONLINE">Online Storefront</option>
-              </select>
+              <div className="grid grid-cols-2 gap-2 sm:flex">
+                <select
+                  value={channelFilter}
+                  onChange={(e) =>
+                    setChannelFilter(e.target.value as 'ALL' | 'POS_WALKIN' | 'ONLINE')
+                  }
+                  className="min-h-11 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium sm:min-h-9"
+                >
+                  <option value="ALL">All Sales</option>
+                  <option value="POS_WALKIN">Shop Till</option>
+                  <option value="ONLINE">Website</option>
+                </select>
 
-              <select
-                value={statusFilter}
-                onChange={(e) =>
-                  setStatusFilter(
-                    e.target.value as 'ALL' | 'SYNCED' | 'PENDING_ETIMS_SYNC' | 'FAILED'
-                  )
-                }
-                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium"
-              >
-                <option value="ALL">All eTIMS Status</option>
-                <option value="SYNCED">Synced</option>
-                <option value="PENDING_ETIMS_SYNC">Pending Offline Queue</option>
-                <option value="FAILED">Failed</option>
-              </select>
+                <select
+                  value={statusFilter}
+                  onChange={(e) =>
+                    setStatusFilter(
+                      e.target.value as 'ALL' | 'SYNCED' | 'PENDING_ETIMS_SYNC' | 'FAILED'
+                    )
+                  }
+                  className="min-h-11 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium sm:min-h-9"
+                >
+                  <option value="ALL">All KRA</option>
+                  <option value="SYNCED">Sent to KRA</option>
+                  <option value="PENDING_ETIMS_SYNC">Waiting</option>
+                  <option value="FAILED">Failed</option>
+                </select>
+              </div>
             </div>
           </div>
 
           {filteredSales.length === 0 ? (
             <p className="py-10 text-center text-xs text-slate-500">
-              No fiscalized invoices match your current filters.
+              No receipts match your search.
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-600">
-                  <tr>
-                    <th className="px-3.5 py-2.5 font-semibold">Receipt / Channel</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Buyer &amp; KRA PIN</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Payment</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Amount &amp; VAT</th>
-                    <th className="px-3.5 py-2.5 font-semibold">KRA eTIMS Status</th>
-                    <th className="px-3.5 py-2.5 font-semibold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredSales.map((s) => (
-                    <tr key={s.saleId} className="hover:bg-slate-50">
-                      <td className="px-3.5 py-3">
-                        <span className="block font-mono font-bold text-[#0B1B42]">
-                          {s.receiptNumber}
-                        </span>
-                        <span className="text-[11px] text-slate-500">
-                          {s.source === 'POS_WALKIN' ? 'Walk-In POS' : 'Online Web'} ·{' '}
+            <>
+              {/* Mobile Receipt Cards */}
+              <div className="space-y-3 md:hidden">
+                {filteredSales.map((s) => (
+                  <div
+                    key={s.saleId}
+                    className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-mono font-bold text-[#0B1B42]">{s.receiptNumber}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {s.source === 'POS_WALKIN' ? 'Shop Till' : 'Website'} ·{' '}
                           {new Date(s.createdAt).toLocaleString('en-KE')}
-                        </span>
-                      </td>
-                      <td className="px-3.5 py-3">
-                        <span className="block font-medium text-slate-900">{s.customerName}</span>
-                        {s.customerEmail && (
-                          <span className="block text-[11px] text-slate-500">{s.customerEmail}</span>
-                        )}
-                        <span className="font-mono text-[11px] text-slate-500">
-                          {s.customerKraPin ? `PIN: ${s.customerKraPin}` : s.customerPhone || '—'}
-                        </span>
-                      </td>
-                      <td className="px-3.5 py-3">
-                        <span className="block font-semibold text-slate-900">
-                          {s.paymentMethod}
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-500">{s.paymentRef}</span>
-                      </td>
-                      <td className="px-3.5 py-3 font-mono tabular-nums">
-                        <span className="block font-bold text-slate-900">
-                          {formatKes(s.totalAmountKes)}
-                        </span>
-                        <span className="text-[11px] text-slate-500">
-                          VAT: KES {s.vatAmountKes.toFixed(2)}
-                        </span>
-                      </td>
-                      <td className="px-3.5 py-3">
+                        </p>
+                      </div>
+                      <p className="font-mono text-sm font-bold text-slate-950 tabular-nums">
+                        {formatKes(s.totalAmountKes)}
+                      </p>
+                    </div>
+
+                    <div className="mt-2.5 space-y-1 border-t border-slate-100 pt-2.5 text-slate-700">
+                      <p className="font-medium text-slate-900">
+                        {s.customerName}
+                        {s.customerPhone ? ` · ${s.customerPhone}` : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        Paid by <span className="font-semibold text-slate-800">{s.paymentMethod}</span>{' '}
+                        ({s.paymentRef})
+                      </p>
+                      <p className="text-[11px]">
+                        KRA Status:{' '}
                         {s.etimsStatus === 'SYNCED' ? (
-                          <div>
-                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span>SYNCED</span>
-                            </span>
-                            <span className="block font-mono text-[11px] text-slate-600">
-                              CU: {s.kraControlUnitInvoiceNumber}
-                            </span>
-                          </div>
+                          <span className="font-semibold text-emerald-700">
+                            Sent ({s.kraControlUnitInvoiceNumber})
+                          </span>
                         ) : (
-                          <div>
-                            <span className="font-semibold text-amber-700">{s.etimsStatus}</span>
-                            <span className="block max-w-[180px] truncate text-[11px] text-slate-500">
-                              {s.etimsError || 'Awaiting transmission'}
-                            </span>
-                          </div>
+                          <span className="font-semibold text-amber-700">
+                            {s.etimsStatus === 'PENDING_ETIMS_SYNC' ? 'Waiting' : 'Failed'}
+                          </span>
                         )}
-                      </td>
-                      <td className="px-3.5 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          {s.etimsStatus !== 'SYNCED' && (
+                      </p>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedReceipt(s)}
+                        className="inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#0B1B42] px-3 text-xs font-semibold text-white hover:bg-[#162C63]"
+                      >
+                        <Printer className="h-3.5 w-3.5 text-amber-300" />
+                        <span>View / Print Receipt</span>
+                      </button>
+                      {s.etimsStatus !== 'SYNCED' && (
+                        <button
+                          type="button"
+                          disabled={retryingId === s.saleId}
+                          onClick={() => handleRetrySingle(s.saleId)}
+                          className="min-h-11 cursor-pointer rounded-lg bg-amber-400 px-3.5 text-xs font-bold text-[#0B1B42] hover:bg-amber-300"
+                        >
+                          {retryingId === s.saleId ? 'Sending...' : 'Send to KRA'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPayloadSale(s)}
+                        aria-label="Accountant KRA Data"
+                        className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
+                      >
+                        <Code2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table View */}
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-3.5 py-2.5 font-semibold">Receipt &amp; Date</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Customer</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Paid By</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Total &amp; Tax</th>
+                      <th className="px-3.5 py-2.5 font-semibold">KRA Status</th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredSales.map((s) => (
+                      <tr key={s.saleId} className="hover:bg-slate-50">
+                        <td className="px-3.5 py-3">
+                          <span className="block font-mono font-bold text-[#0B1B42]">
+                            {s.receiptNumber}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {s.source === 'POS_WALKIN' ? 'Shop Till' : 'Website'} ·{' '}
+                            {new Date(s.createdAt).toLocaleString('en-KE')}
+                          </span>
+                        </td>
+                        <td className="px-3.5 py-3">
+                          <span className="block font-medium text-slate-900">{s.customerName}</span>
+                          {s.customerEmail && (
+                            <span className="block text-[11px] text-slate-500">
+                              {s.customerEmail}
+                            </span>
+                          )}
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {s.customerKraPin ? `PIN: ${s.customerKraPin}` : s.customerPhone || '—'}
+                          </span>
+                        </td>
+                        <td className="px-3.5 py-3">
+                          <span className="block font-semibold text-slate-900">
+                            {s.paymentMethod}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500">{s.paymentRef}</span>
+                        </td>
+                        <td className="px-3.5 py-3 font-mono tabular-nums">
+                          <span className="block font-bold text-slate-900">
+                            {formatKes(s.totalAmountKes)}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            VAT: KES {s.vatAmountKes.toFixed(2)}
+                          </span>
+                        </td>
+                        <td className="px-3.5 py-3">
+                          {s.etimsStatus === 'SYNCED' ? (
+                            <div>
+                              <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>Sent</span>
+                              </span>
+                              <span className="block font-mono text-[11px] text-slate-600">
+                                {s.kraControlUnitInvoiceNumber}
+                              </span>
+                            </div>
+                          ) : (
+                            <div>
+                              <span className="font-semibold text-amber-700">
+                                {s.etimsStatus === 'PENDING_ETIMS_SYNC' ? 'Waiting' : 'Failed'}
+                              </span>
+                              <span className="block max-w-[180px] truncate text-[11px] text-slate-500">
+                                {s.etimsError || 'Waiting for internet'}
+                              </span>
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            {s.etimsStatus !== 'SYNCED' && (
+                              <button
+                                type="button"
+                                disabled={retryingId === s.saleId}
+                                onClick={() => handleRetrySingle(s.saleId)}
+                                className="cursor-pointer rounded-md bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-[#0B1B42] hover:bg-amber-300"
+                              >
+                                {retryingId === s.saleId ? 'Sending...' : 'Send to KRA'}
+                              </button>
+                            )}
                             <button
                               type="button"
-                              disabled={retryingId === s.saleId}
-                              onClick={() => handleRetrySingle(s.saleId)}
-                              className="cursor-pointer rounded-md bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-[#0B1B42] hover:bg-amber-300"
+                              onClick={() => setSelectedPayloadSale(s)}
+                              title="Accountant KRA Data"
+                              className="cursor-pointer rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
                             >
-                              {retryingId === s.saleId ? 'Sending...' : 'Retry eTIMS'}
+                              <Code2 className="h-3.5 w-3.5" />
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setSelectedPayloadSale(s)}
-                            title="Inspect KRA OSCU/VSCU JSON Payload"
-                            className="cursor-pointer rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                          >
-                            <Code2 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedReceipt(s)}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[#0B1B42] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#162C63]"
-                          >
-                            <Printer className="h-3 w-3 text-amber-300" />
-                            <span>Receipt</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedReceipt(s)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[#0B1B42] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#162C63]"
+                            >
+                              <Printer className="h-3 w-3 text-amber-300" />
+                              <span>Receipt</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Owner Self-Service: Shop Handbook & Cashier PIN Settings */}
+        <section className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200 sm:p-5">
+          <button
+            type="button"
+            onClick={() => setGuideOpen((prev) => !prev)}
+            className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 text-left"
+          >
+            <div className="flex items-center gap-2.5">
+              <BookOpen className="h-4 w-4 shrink-0 text-[#0B1B42]" />
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900">
+                  Owner Quick Guide &amp; Cashier PIN
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Step-by-step daily guide and how to change your staff PIN anytime.
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${
+                guideOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {guideOpen && (
+            <div className="mt-4 grid gap-5 border-t border-slate-100 pt-4 lg:grid-cols-12">
+              <div className="space-y-3 text-xs text-slate-700 lg:col-span-7">
+                <p className="font-semibold text-slate-900">
+                  How to run the shop every day (no developer needed):
+                </p>
+                <ol className="space-y-2.5">
+                  <li>
+                    <strong className="text-[#0B1B42]">1. Walk-in customer at the shop:</strong>{' '}
+                    Tap <strong>Sell</strong>, pick the school and sizes, choose Cash or M-Pesa,
+                    then tap <strong>Finish Sale &amp; Print Receipt</strong>.
+                  </li>
+                  <li>
+                    <strong className="text-[#0B1B42]">2. Online order from the website:</strong>{' '}
+                    Tap <strong>Orders</strong> to see paid website orders, print the packing slip,
+                    and mark them <strong>Packed</strong> or <strong>Sent Out</strong>.
+                  </li>
+                  <li>
+                    <strong className="text-[#0B1B42]">3. Checking or adding stock:</strong> Tap{' '}
+                    <strong>Stock</strong>, filter by school or tap <strong>Low Stock Only</strong>,
+                    and tap <strong>+5</strong> or <strong>Set Count</strong> to type the exact
+                    number on your shelf.
+                  </li>
+                  <li>
+                    <strong className="text-[#0B1B42]">4. End-of-day Cash, M-Pesa &amp; KRA:</strong>{' '}
+                    Check <strong>Daily Money Summary</strong> above. If internet went down during
+                    the day, tap <strong>Send All to KRA Now</strong> when connected.
+                  </li>
+                </ol>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 lg:col-span-5">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-[#0B1B42]" />
+                  <h3 className="font-display text-sm font-semibold text-slate-900">
+                    Cashier Shop PIN Settings
+                  </h3>
+                </div>
+
+                {pinLockedByEnv ? (
+                  <p className="mt-2 text-xs text-slate-600">
+                    The Shop PIN is currently locked by server settings (`STAFF_POS_PASSCODE`).
+                  </p>
+                ) : session.staff.authMethod !== 'google_firebase' ? (
+                  <p className="mt-2 text-xs text-slate-600">
+                    Sign in using your Shop Owner Google account ({session.staff.email}) if you ever
+                    need to change the Cashier PIN.
+                  </p>
+                ) : (
+                  <form onSubmit={handleUpdatePin} className="mt-3 space-y-2.5 text-xs">
+                    <p className="text-[11px] text-slate-600">
+                      Set a new PIN for your counter staff so they can open the till without using
+                      your Google account.
+                    </p>
+                    <input
+                      type="password"
+                      value={newPin}
+                      onChange={(e) => setNewPin(e.target.value)}
+                      placeholder="New Shop PIN (4+ characters)"
+                      className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-[#0B1B42] focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      value={confirmPin}
+                      onChange={(e) => setConfirmPin(e.target.value)}
+                      placeholder="Type new PIN again"
+                      className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-[#0B1B42] focus:outline-none"
+                    />
+                    {pinMessage && (
+                      <p
+                        className={`rounded-lg px-3 py-2 text-[11px] font-medium ${
+                          pinMessage.ok
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {pinMessage.text}
+                      </p>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={savingPin}
+                      className="min-h-11 w-full cursor-pointer rounded-xl bg-[#0B1B42] px-4 text-xs font-bold text-white hover:bg-[#162C63] disabled:opacity-60"
+                    >
+                      {savingPin ? 'Saving PIN...' : 'Save New Cashier PIN'}
+                    </button>
+                  </form>
+                )}
+              </div>
             </div>
           )}
         </section>
       </main>
+
+      <OwnerMobileNav
+        active="sales"
+        unprintedOrdersCount={kpis.unprintedOnline}
+        onSelect={handleMobileNav}
+      />
 
       {selectedReceipt && taxConfig && (
         <ThermalReceipt
@@ -606,7 +970,7 @@ export function AdminEtimsPage({
         />
       )}
 
-      {/* OSCU / VSCU JSON Payload Inspector Modal */}
+      {/* Accountant KRA JSON Data Modal */}
       {selectedPayloadSale && (
         <div
           role="dialog"
@@ -621,17 +985,18 @@ export function AdminEtimsPage({
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
               <div>
                 <h3 className="font-display text-base font-semibold text-slate-900">
-                  KRA eTIMS OSCU/VSCU Payload — {selectedPayloadSale.receiptNumber}
+                  Accountant KRA Data — {selectedPayloadSale.receiptNumber}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Endpoint: /trnsSales/saveSales · Tax Type:{' '}
+                  Tax Type:{' '}
                   {selectedPayloadSale.taxObligation === 'VAT_16' ? 'B (16% VAT)' : 'D (Non-VAT)'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedPayloadSale(null)}
-                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-slate-200 text-slate-600"
+                aria-label="Close KRA data"
+                className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-slate-200 text-slate-600"
               >
                 <X className="h-4 w-4" />
               </button>

@@ -273,4 +273,5 @@ export interface ShopTaxConfig {
   paybillBusinessName?: string;
   deviceSerial: string;
   taxObligation: TaxObligationMode;
+  etimsMode?: 'sandbox_vscu' | 'live_oscu';
 }

@@ -160,6 +160,32 @@ export function claimFirstRunStaffPasscode(
   return { ok: true };
 }
 
+export function updateStaffPasscodeByOwner(
+  newPasscode: string,
+  updatedBy: string
+): { ok: boolean; error?: string } {
+  const status = getPosAuthStatus();
+  if (status.hasEnvPasscode) {
+    return {
+      ok: false,
+      error: 'Shop PIN is locked by server configuration (STAFF_POS_PASSCODE).',
+    };
+  }
+  const clean = newPasscode.trim();
+  if (clean.length < 4 || clean.length > 32) {
+    return { ok: false, error: 'Shop PIN must be between 4 and 32 characters.' };
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(clean, salt, 64).toString('hex');
+  writePosAuthStore({
+    passcodeSalt: salt,
+    passcodeHash: hash,
+    claimedAt: new Date().toISOString(),
+    claimedBy: updatedBy.slice(0, 80) || 'Shop Owner',
+  });
+  return { ok: true };
+}
+
 export function verifyStaffPasscode(passcode: string): boolean {
   const clean = passcode.trim();
   if (!clean) return false;
@@ -368,7 +394,22 @@ export function adjustInventoryStock(sku: string, delta: number): InventorySkuIt
   const store = readInventoryStore();
   const idx = store.items.findIndex((i) => i.sku === sku);
   if (idx === -1) return null;
-  const nextQty = Math.max(0, store.items[idx].stockQty + Math.round(delta));
+  const nextQty = Math.max(0, Math.min(9999, store.items[idx].stockQty + Math.round(delta)));
+  store.items[idx] = {
+    ...store.items[idx],
+    stockQty: nextQty,
+    updatedAt: new Date().toISOString(),
+  };
+  store.updatedAt = new Date().toISOString();
+  writeInventoryStore(store);
+  return store.items[idx];
+}
+
+export function setInventoryStock(sku: string, exactQty: number): InventorySkuItem | null {
+  const store = readInventoryStore();
+  const idx = store.items.findIndex((i) => i.sku === sku);
+  if (idx === -1) return null;
+  const nextQty = Math.max(0, Math.min(9999, Math.round(exactQty)));
   store.items[idx] = {
     ...store.items[idx],
     stockQty: nextQty,
@@ -444,6 +485,12 @@ export function getShopTaxConfig(): ShopTaxConfig {
     paybillBusinessName,
     deviceSerial: process.env.KRA_DEVICE_SERIAL || 'KRA-VSCU-BHC-001',
     taxObligation: ledger.taxObligation,
+    etimsMode:
+      process.env.KRA_ETIMS_MODE === 'live' &&
+      Boolean(process.env.KRA_ETIMS_BASE_URL?.trim()) &&
+      Boolean(process.env.KRA_CMC_KEY?.trim())
+        ? 'live_oscu'
+        : 'sandbox_vscu',
   };
 }
 

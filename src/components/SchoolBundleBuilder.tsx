@@ -199,7 +199,7 @@ export function SchoolBundleBuilder({
               <span aria-hidden="true">·</span> {school.genderType} School
             </p>
             <h2 className="font-display text-lg font-semibold text-slate-900 sm:text-xl">
-              {school.name} — Uniform Bundle Builder
+              {school.name} — Pick Uniforms &amp; Sizes
             </h2>
           </div>
 
@@ -210,7 +210,7 @@ export function SchoolBundleBuilder({
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-blue-900 hover:text-blue-900 whitespace-nowrap"
             >
               <Ruler className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
-              <span>Size Guide</span>
+              <span>Size Help</span>
             </button>
             <button
               type="button"
@@ -261,8 +261,8 @@ export function SchoolBundleBuilder({
           </div>
 
           <p className="text-xs text-slate-600">
-            Tick items needed, choose sizes, and click{' '}
-            <strong className="font-semibold text-slate-900">Add Complete Kit to Cart</strong>.
+            1. Pick Boys or Girls · 2. Tick items &amp; size · 3. Tap{' '}
+            <strong className="font-semibold text-slate-900">Add Uniforms to Bag</strong>.
           </p>
         </div>
 
@@ -343,7 +343,7 @@ export function SchoolBundleBuilder({
                             className="h-full w-full object-contain transition-transform group-hover:scale-105"
                           />
                           <span className="absolute inset-x-0 bottom-0 bg-slate-900/75 py-0.5 text-center text-[9px] font-medium text-white">
-                            3-View
+                            Photos
                           </span>
                         </button>
 
@@ -373,7 +373,7 @@ export function SchoolBundleBuilder({
                           value={cfg.size}
                           disabled={!cfg.included}
                           onChange={(e) => updateSize(it.id, e.target.value)}
-                          className="min-h-9 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-blue-900 focus:outline-none disabled:bg-slate-100"
+                          className="min-h-10 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-blue-900 focus:outline-none disabled:bg-slate-100"
                         >
                           {sizeOptions.map((sz) => (
                             <option key={sz} value={sz}>
@@ -388,7 +388,7 @@ export function SchoolBundleBuilder({
                             disabled={!cfg.included || cfg.quantity <= 1}
                             onClick={() => updateQty(it.id, -1)}
                             aria-label={`Decrease quantity of ${it.name}`}
-                            className="flex h-9 w-8 cursor-pointer items-center justify-center text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            className="flex h-10 w-9 cursor-pointer items-center justify-center text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             <Minus className="h-3.5 w-3.5" />
                           </button>
@@ -400,7 +400,7 @@ export function SchoolBundleBuilder({
                             disabled={!cfg.included || cfg.quantity >= 10}
                             onClick={() => updateQty(it.id, 1)}
                             aria-label={`Increase quantity of ${it.name}`}
-                            className="flex h-9 w-8 cursor-pointer items-center justify-center text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            className="flex h-10 w-9 cursor-pointer items-center justify-center text-slate-600 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             <Plus className="h-3.5 w-3.5" />
                           </button>
@@ -438,7 +438,7 @@ export function SchoolBundleBuilder({
               className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-2.5 text-sm font-bold text-[#0B1B42] transition-colors hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
             >
               <ShoppingBag className="h-4 w-4" aria-hidden="true" />
-              <span>Add Complete Kit to Cart</span>
+              <span>Add Uniforms to Bag</span>
             </button>
           </div>
         </div>

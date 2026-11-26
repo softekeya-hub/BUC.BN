@@ -178,7 +178,7 @@ export function UniformAngleViewer({
           }`}
         >
           <Expand className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Zoom / Lightbox</span>
+          <span>Zoom In</span>
         </button>
       </div>
 

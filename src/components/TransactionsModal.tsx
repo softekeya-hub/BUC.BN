@@ -160,10 +160,10 @@ export function TransactionsModal({
             </span>
             <div>
               <h2 className="font-display text-lg font-semibold text-slate-900">
-                My Orders, M-Pesa Ledger &amp; Receipts
+                My Orders &amp; Receipts
               </h2>
               <p className="text-xs text-slate-500">
-                Verified customer order history, M-Pesa STK confirmations, and KRA eTIMS receipts
+                See your paid uniform orders, M-Pesa confirmations, and printable receipts
               </p>
             </div>
           </div>
@@ -199,7 +199,7 @@ export function TransactionsModal({
             <button
               type="button"
               onClick={loadLedger}
-              aria-label="Refresh transaction ledger"
+              aria-label="Refresh my orders"
               className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
@@ -207,7 +207,7 @@ export function TransactionsModal({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close transaction ledger"
+              aria-label="Close my orders"
               className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
             >
               <X className="h-4 w-4" />
@@ -217,9 +217,9 @@ export function TransactionsModal({
 
         {/* Owner-Only Portal Bar (Visible ONLY when verified shop owner is signed in) */}
         {isVerifiedOwner && onNavigatePortal && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-5 py-3 text-xs">
             <span className="font-semibold text-amber-950">
-              Shop Owner Session Active — Quick Terminal Access:
+              Welcome Owner — Choose where to go:
             </span>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -228,10 +228,10 @@ export function TransactionsModal({
                   onClose();
                   onNavigatePortal('/pos');
                 }}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#0B1B42] px-3 py-1.5 font-semibold text-white hover:bg-[#162C63]"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#0B1B42] px-3.5 py-2 font-semibold text-white hover:bg-[#162C63]"
               >
                 <Store className="h-3.5 w-3.5 text-amber-400" />
-                <span>Open Walk-In POS</span>
+                <span>Open Shop Till (Counter Sales)</span>
               </button>
               <button
                 type="button"
@@ -239,10 +239,10 @@ export function TransactionsModal({
                   onClose();
                   onNavigatePortal('/admin/etims');
                 }}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 font-bold text-[#0B1B42] hover:bg-amber-300"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-400 px-3.5 py-2 font-bold text-[#0B1B42] hover:bg-amber-300"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
-                <span>Open eTIMS &amp; Z-Report Admin</span>
+                <span>Open Daily Sales &amp; KRA</span>
               </button>
             </div>
           </div>
@@ -258,7 +258,7 @@ export function TransactionsModal({
                 tab === 'server' ? 'bg-[#0B1B42] text-white' : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Shop Order Database ({serverRows.length})
+              Paid &amp; Saved Orders ({serverRows.length})
             </button>
             <button
               type="button"
@@ -269,13 +269,13 @@ export function TransactionsModal({
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Cloud Firestore ({cloudRows.length})
+              Cloud Backup ({cloudRows.length})
             </button>
           </div>
 
           <span className="flex items-center gap-1.5 text-xs text-slate-600">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
-            <span>Verified Email Receipt Logging Active</span>
+            <span>Receipts Saved to Your Email</span>
           </span>
         </div>
 
@@ -283,11 +283,10 @@ export function TransactionsModal({
           {!currentUser ? (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-8 text-center">
               <p className="font-display text-sm font-bold text-slate-900">
-                Sign in with Google to view your logged orders &amp; receipts
+                Sign in with Google to see your orders &amp; receipts
               </p>
               <p className="mt-1 text-xs text-slate-600">
-                Your M-Pesa transactions and KRA eTIMS receipts are securely linked to your verified
-                email account.
+                Your M-Pesa payments and shop receipts are saved safely under your Google email.
               </p>
               <button
                 type="button"
@@ -296,22 +295,22 @@ export function TransactionsModal({
                 className="mt-4 inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#0B1B42] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#162C63] disabled:opacity-60"
               >
                 <LogIn className="h-3.5 w-3.5 text-amber-400" />
-                <span>Continue with Google</span>
+                <span>Sign In with Google</span>
               </button>
             </div>
           ) : !isVerifiedUser ? (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-6 text-center">
               <MailCheck className="mx-auto h-7 w-7 text-amber-700" />
               <p className="mt-2 font-display text-sm font-bold text-amber-950">
-                Verify Your Email Address ({currentUser.email})
+                Please Check Your Email ({currentUser.email})
               </p>
               <p className="mt-1 text-xs text-amber-900">
-                Click the verification link sent to your email inbox, then refresh below to unlock
-                your order receipts.
+                Open your email inbox and tap the verification link we sent, then tap &ldquo;I&apos;ve
+                Verified&rdquo; below.
               </p>
               {verificationSent && (
                 <p className="mt-2 text-xs font-semibold text-emerald-800">
-                  Verification link sent to {currentUser.email}.
+                  Email sent to {currentUser.email}! Check your inbox or Spam folder.
                 </p>
               )}
               <div className="mt-4 flex flex-wrap justify-center gap-2">
@@ -324,7 +323,7 @@ export function TransactionsModal({
                   }}
                   className="cursor-pointer rounded-lg bg-amber-400 px-3.5 py-2 text-xs font-bold text-[#0B1B42] hover:bg-amber-300"
                 >
-                  Send Verification Email
+                  Send Email Link Again
                 </button>
                 <button
                   type="button"
@@ -332,18 +331,17 @@ export function TransactionsModal({
                   onClick={handleRefreshVerification}
                   className="cursor-pointer rounded-lg border border-amber-400 bg-white px-3.5 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-100"
                 >
-                  I&apos;ve Verified — Refresh
+                  I&apos;ve Verified — Check Now
                 </button>
               </div>
             </div>
           ) : activeRows.length === 0 ? (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-8 text-center">
               <p className="font-display text-sm font-bold text-slate-900">
-                No orders logged under {currentUser.email} yet
+                No orders yet under {currentUser.email}
               </p>
               <p className="mt-1 text-xs text-slate-600">
-                Add a uniform kit to your cart and complete checkout to see your verified order
-                record and KRA eTIMS receipt here.
+                Once you pick a school uniform and pay, your receipt will show up right here.
               </p>
             </div>
           ) : (
@@ -351,12 +349,11 @@ export function TransactionsModal({
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-slate-600">
                   <tr>
-                    <th className="px-3.5 py-2.5 font-semibold">Receipt / Ref</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Parent &amp; Phone</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Amount</th>
-                    <th className="px-3.5 py-2.5 font-semibold">Status</th>
-                    <th className="px-3.5 py-2.5 font-semibold">CheckoutRequestID</th>
-                    <th className="px-3.5 py-2.5 font-semibold text-right">eTIMS Receipt</th>
+                    <th className="px-3.5 py-2.5 font-semibold">Receipt &amp; Date</th>
+                    <th className="px-3.5 py-2.5 font-semibold">Name &amp; Phone</th>
+                    <th className="px-3.5 py-2.5 font-semibold">Total Paid</th>
+                    <th className="px-3.5 py-2.5 font-semibold">Payment Status</th>
+                    <th className="px-3.5 py-2.5 font-semibold text-right">Official Receipt</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -391,14 +388,15 @@ export function TransactionsModal({
                                 : 'text-rose-700'
                           }`}
                         >
-                          {tx.status}
+                          {tx.status === 'COMPLETED'
+                            ? 'Paid'
+                            : tx.status === 'PENDING'
+                              ? 'Waiting for PIN'
+                              : 'Not Paid'}
                         </span>
-                        <span className="block max-w-[200px] truncate text-[11px] text-slate-500">
+                        <span className="block max-w-[220px] truncate text-[11px] text-slate-500">
                           {tx.resultDesc}
                         </span>
-                      </td>
-                      <td className="px-3.5 py-3 font-mono text-[11px] text-slate-600">
-                        {tx.checkoutRequestId}
                       </td>
                       <td className="px-3.5 py-3 text-right">
                         {tx.status === 'COMPLETED' ? (
@@ -410,7 +408,7 @@ export function TransactionsModal({
                           >
                             <Printer className="h-3 w-3 text-amber-300" />
                             <span>
-                              {loadingOrderId === tx.orderId ? 'Loading...' : 'Receipt'}
+                              {loadingOrderId === tx.orderId ? 'Loading...' : 'View / Print'}
                             </span>
                           </button>
                         ) : (

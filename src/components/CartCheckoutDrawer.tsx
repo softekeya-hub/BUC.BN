@@ -589,7 +589,7 @@ export function CartCheckoutDrawer({
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div>
             <h2 className="font-display text-lg font-semibold text-slate-900">
-              {activeTx ? 'M-Pesa & Order Confirmation' : 'Uniform Bag & Local Checkout'}
+              {activeTx ? 'Order Confirmation' : 'Your Uniform Bag'}
             </h2>
             <p className="text-xs text-slate-500">
               Banana Uniform Centre · Banana Hill, Ruaka–Limuru Rd
@@ -603,7 +603,7 @@ export function CartCheckoutDrawer({
               setReceiptModalOpen(false);
               onClose();
             }}
-            aria-label="Close cart drawer"
+            aria-label="Close bag drawer"
             className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
           >
             <X className="h-4 w-4" />
@@ -635,10 +635,10 @@ export function CartCheckoutDrawer({
                   <div>
                     <p className="font-display text-base font-bold text-slate-900">
                       {activeTx.status === 'COMPLETED'
-                        ? 'Payment Verified & Logged in Database'
+                        ? 'Order Paid & Confirmed!'
                         : activeTx.status === 'PENDING'
-                          ? 'M-Pesa STK Push Sent to Your Phone'
-                          : 'Transaction Cancelled / Failed'}
+                          ? 'Check Your Phone for M-Pesa PIN'
+                          : 'Payment Not Completed'}
                     </p>
                     <p className="mt-1 text-xs leading-relaxed text-slate-700">
                       {activeTx.resultDesc}
@@ -649,8 +649,8 @@ export function CartCheckoutDrawer({
                 {activeTx.status === 'PENDING' && activeTx.paymentMethod === 'mpesa' && (
                   <div className="mt-4 rounded-lg border border-amber-300 bg-white p-3.5">
                     <p className="text-xs font-semibold text-slate-900">
-                      Check handset <span className="font-mono">{activeTx.phoneNumber}</span> for the
-                      Safaricom M-Pesa PIN prompt for{' '}
+                      Check phone <span className="font-mono">{activeTx.phoneNumber}</span> and
+                      enter your M-Pesa PIN to pay{' '}
                       <span className="font-mono">{formatKes(activeTx.amountKes)}</span>.
                     </p>
                     {activeTx.mode === 'sandbox_daraja' && (
@@ -669,7 +669,7 @@ export function CartCheckoutDrawer({
                           onClick={() => handleSandboxPhoneAction('cancel')}
                           className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
-                          Cancel Prompt
+                          Cancel
                         </button>
                       </div>
                     )}
@@ -681,18 +681,14 @@ export function CartCheckoutDrawer({
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs">
                 <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-2">
                   <span className="font-display font-bold text-slate-900">
-                    Database Transaction Record
+                    Order Summary
                   </span>
                   <span className="font-mono text-[11px] text-slate-500">
-                    {activeTx.mode === 'live_daraja' ? 'Daraja Live' : 'Daraja Sandbox'}
+                    {activeTx.orderId}
                   </span>
                 </div>
 
                 <dl className="grid grid-cols-2 gap-y-2.5 gap-x-4">
-                  <div>
-                    <dt className="text-slate-500">Order Reference</dt>
-                    <dd className="font-mono font-semibold text-slate-900">{activeTx.orderId}</dd>
-                  </div>
                   <div>
                     <dt className="text-slate-500">Amount Paid</dt>
                     <dd className="font-mono font-semibold text-slate-900 tabular-nums">
@@ -700,42 +696,44 @@ export function CartCheckoutDrawer({
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-slate-500">M-Pesa Receipt No.</dt>
+                    <dt className="text-slate-500">M-Pesa Code</dt>
                     <dd className="font-mono font-semibold text-emerald-700">
-                      {activeTx.mpesaReceiptNumber || 'Awaiting PIN'}
+                      {activeTx.mpesaReceiptNumber || 'Waiting for PIN'}
                     </dd>
                   </div>
                   <div>
                     <dt className="text-slate-500">Phone Number</dt>
                     <dd className="font-mono text-slate-900">{activeTx.phoneNumber}</dd>
                   </div>
-                  <div className="col-span-2">
-                    <dt className="text-slate-500">CheckoutRequestID</dt>
-                    <dd className="break-all font-mono text-[11px] text-slate-700">
-                      {activeTx.checkoutRequestId}
-                    </dd>
-                  </div>
-                  <div className="col-span-2">
-                    <dt className="text-slate-500">Fulfilment</dt>
+                  <div>
+                    <dt className="text-slate-500">Pickup / Delivery</dt>
                     <dd className="font-medium text-slate-900">{activeTx.deliveryArea}</dd>
                   </div>
                   {(activeTx.customerEmail || currentUser?.email) && (
                     <div className="col-span-2">
-                      <dt className="text-slate-500">Verified Receipt Email</dt>
+                      <dt className="text-slate-500">Saved Under Email</dt>
                       <dd className="font-medium text-slate-900">
                         {activeTx.customerEmail || currentUser?.email}
                       </dd>
                     </div>
                   )}
                 </dl>
+
+                <details className="mt-3 border-t border-slate-200 pt-2 text-[11px] text-slate-500">
+                  <summary className="cursor-pointer font-medium hover:text-slate-700">
+                    Payment Reference Details
+                  </summary>
+                  <p className="mt-1 break-all font-mono">
+                    Ref: {activeTx.checkoutRequestId} · Mode: {activeTx.mode}
+                  </p>
+                </details>
               </div>
 
               {(currentUser?.emailVerified || cloudSynced) && (
                 <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-700">
                   <ShieldCheck className="h-4 w-4" />
                   <span>
-                    Receipt logged securely with Banana Uniform Centre under{' '}
-                    {currentUser?.email || activeTx.customerEmail}.
+                    Receipt saved safely under {currentUser?.email || activeTx.customerEmail}.
                   </span>
                 </p>
               )}
@@ -750,8 +748,8 @@ export function CartCheckoutDrawer({
                   <Printer className="h-4 w-4" />
                   <span>
                     {loadingReceipt
-                      ? 'Loading eTIMS Receipt...'
-                      : 'Print / Save PDF KRA eTIMS Receipt'}
+                      ? 'Opening Receipt...'
+                      : 'View / Print Official Receipt'}
                   </span>
                 </button>
               )}
@@ -818,29 +816,29 @@ export function CartCheckoutDrawer({
                                 type="button"
                                 onClick={() => onUpdateQty(it.key, -1)}
                                 aria-label="Decrease quantity"
-                                className="flex h-7 w-7 cursor-pointer items-center justify-center text-slate-600 hover:bg-slate-50"
+                                className="flex h-9 w-9 cursor-pointer items-center justify-center text-slate-600 hover:bg-slate-50"
                               >
-                                <Minus className="h-3 w-3" />
+                                <Minus className="h-3.5 w-3.5" />
                               </button>
-                              <span className="w-6 text-center font-mono text-xs font-semibold tabular-nums">
+                              <span className="w-7 text-center font-mono text-xs font-semibold tabular-nums">
                                 {it.quantity}
                               </span>
                               <button
                                 type="button"
                                 onClick={() => onUpdateQty(it.key, 1)}
                                 aria-label="Increase quantity"
-                                className="flex h-7 w-7 cursor-pointer items-center justify-center text-slate-600 hover:bg-slate-50"
+                                className="flex h-9 w-9 cursor-pointer items-center justify-center text-slate-600 hover:bg-slate-50"
                               >
-                                <Plus className="h-3 w-3" />
+                                <Plus className="h-3.5 w-3.5" />
                               </button>
                             </div>
                             <button
                               type="button"
                               onClick={() => onRemoveItem(it.key)}
                               aria-label={`Remove ${it.itemName}`}
-                              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Trash2 className="h-4 w-4" />
                             </button>
                           </div>
                         </li>
@@ -853,17 +851,16 @@ export function CartCheckoutDrawer({
               {/* Step 1: Verified Client Account (Required for Receipt Logging) */}
               <div className="space-y-2.5">
                 <h3 className="font-display text-sm font-bold text-slate-900">
-                  1. Verified Client Account (Required for Order Receipt)
+                  1. Sign In (So We Save Your Receipt)
                 </h3>
 
                 {!currentUser ? (
                   <div className="rounded-xl border border-[#0B1B42]/20 bg-blue-50/70 p-4 text-xs">
                     <p className="font-display text-sm font-bold text-[#0B1B42]">
-                      Sign In &amp; Verify Your Email to Order
+                      Sign in with Google first
                     </p>
                     <p className="mt-1 leading-relaxed text-slate-700">
-                      Every client order requires a signed-in, verified email account so your M-Pesa
-                      and KRA eTIMS receipt is permanently logged with Banana Uniform Centre.
+                      This keeps a copy of your payment and receipt safe in your email.
                     </p>
                     <button
                       type="button"
@@ -872,7 +869,7 @@ export function CartCheckoutDrawer({
                       className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#0B1B42] px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#162C63] disabled:opacity-60"
                     >
                       <LogIn className="h-3.5 w-3.5 text-amber-400" />
-                      <span>{authBusy ? 'Signing in...' : 'Sign In with Verified Google Account'}</span>
+                      <span>{authBusy ? 'Signing in...' : 'Sign In with Google'}</span>
                     </button>
                   </div>
                 ) : !currentUser.emailVerified ? (
@@ -881,17 +878,16 @@ export function CartCheckoutDrawer({
                       <MailCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
                       <div>
                         <p className="font-display text-sm font-bold text-amber-950">
-                          Verify Your Email Address to Continue
+                          Check Your Email to Confirm
                         </p>
                         <p className="mt-1 leading-relaxed text-amber-900">
-                          Signed in as <span className="font-semibold">{currentUser.email}</span>,
-                          but your email is not yet verified. Open the verification link sent to your
-                          inbox before completing checkout.
+                          Signed in as <span className="font-semibold">{currentUser.email}</span>.
+                          Open your email inbox, tap the link we sent, then tap &ldquo;I&apos;ve
+                          Verified&rdquo; below.
                         </p>
                         {verificationSent && (
                           <p className="mt-1.5 font-semibold text-emerald-800">
-                            Verification email sent! Check your inbox or spam folder, then click
-                            Refresh Status.
+                            Email sent! Check your inbox or Spam folder, then tap Check Now.
                           </p>
                         )}
                       </div>
@@ -903,7 +899,7 @@ export function CartCheckoutDrawer({
                         onClick={handleSendVerificationEmail}
                         className="cursor-pointer rounded-lg bg-amber-400 px-3 py-2 font-bold text-[#0B1B42] hover:bg-amber-300 disabled:opacity-60"
                       >
-                        {verificationSent ? 'Resend Verification Email' : 'Send Verification Email'}
+                        {verificationSent ? 'Send Email Again' : 'Send Email Link'}
                       </button>
                       <button
                         type="button"
@@ -912,7 +908,7 @@ export function CartCheckoutDrawer({
                         className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-3 py-2 font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-60"
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${authBusy ? 'animate-spin' : ''}`} />
-                        <span>I&apos;ve Verified — Refresh</span>
+                        <span>I&apos;ve Verified — Check Now</span>
                       </button>
                       <button
                         type="button"
@@ -920,7 +916,7 @@ export function CartCheckoutDrawer({
                         onClick={handleClientGoogleSignIn}
                         className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
                       >
-                        Switch Account
+                        Use Another Email
                       </button>
                     </div>
                   </div>
@@ -930,10 +926,10 @@ export function CartCheckoutDrawer({
                       <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" />
                       <div className="min-w-0">
                         <p className="truncate font-semibold text-emerald-950">
-                          Verified Email: {currentUser.email}
+                          Signed In: {currentUser.email}
                         </p>
                         <p className="text-[11px] text-emerald-800">
-                          Order &amp; eTIMS receipt will be logged under your account.
+                          Your receipt will be saved here.
                         </p>
                       </div>
                     </div>
@@ -952,7 +948,7 @@ export function CartCheckoutDrawer({
               {/* Fulfilment Toggle */}
               <div className="space-y-2.5">
                 <h3 className="font-display text-sm font-bold text-slate-900">
-                  2. Fulfilment Method
+                  2. How Will You Get the Uniform?
                 </h3>
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   <button
@@ -1007,7 +1003,7 @@ export function CartCheckoutDrawer({
                       <select
                         value={deliveryArea}
                         onChange={(e) => setDeliveryArea(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900"
+                        className="min-h-11 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900"
                       >
                         {DELIVERY_AREAS.map((area) => (
                           <option key={area} value={area}>
@@ -1025,7 +1021,7 @@ export function CartCheckoutDrawer({
                         value={deliveryNotes}
                         onChange={(e) => setDeliveryNotes(e.target.value)}
                         placeholder="e.g. Near Quickmart Ruaka"
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
+                        className="min-h-11 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900"
                       />
                     </label>
                   </div>
@@ -1035,27 +1031,27 @@ export function CartCheckoutDrawer({
               {/* Payment Method & Parent Info */}
               <div className="space-y-3">
                 <h3 className="font-display text-sm font-bold text-slate-900">
-                  3. Parent Details &amp; Payment Method
+                  3. Your Name, Phone &amp; Payment
                 </h3>
 
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('mpesa')}
-                    className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center text-xs font-semibold transition-colors ${
+                    className={`flex min-h-14 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center text-xs font-semibold transition-colors ${
                       paymentMethod === 'mpesa'
                         ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
                         : 'border-slate-200 text-slate-600 hover:bg-slate-50'
                     }`}
                   >
                     <Smartphone className="h-4 w-4 text-emerald-700" />
-                    <span>M-Pesa STK</span>
+                    <span>M-Pesa Phone</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('card')}
-                    className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center text-xs font-semibold transition-colors ${
+                    className={`flex min-h-14 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center text-xs font-semibold transition-colors ${
                       paymentMethod === 'card'
                         ? 'border-blue-900 bg-blue-50 text-blue-950'
                         : 'border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -1068,7 +1064,7 @@ export function CartCheckoutDrawer({
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('whatsapp')}
-                    className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center text-xs font-semibold transition-colors ${
+                    className={`flex min-h-14 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center text-xs font-semibold transition-colors ${
                       paymentMethod === 'whatsapp'
                         ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
                         : 'border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -1089,7 +1085,7 @@ export function CartCheckoutDrawer({
                       value={customerName}
                       onChange={(e) => setCustomerName(e.target.value)}
                       placeholder="e.g. Mary Wanjiku"
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-blue-900 focus:outline-none"
+                      className="min-h-11 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-blue-900 focus:outline-none"
                     />
                   </label>
 
@@ -1102,7 +1098,7 @@ export function CartCheckoutDrawer({
                       value={mpesaPhone}
                       onChange={(e) => setMpesaPhone(e.target.value)}
                       placeholder="07XX XXX XXX"
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-900 focus:outline-none"
+                      className="min-h-11 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-900 focus:outline-none"
                     />
                   </label>
                 </div>
@@ -1172,10 +1168,10 @@ export function CartCheckoutDrawer({
                 <LogIn className="h-4 w-4" />
                 <span>
                   {authBusy
-                    ? 'Checking Verification...'
+                    ? 'Checking...'
                     : currentUser
-                      ? 'Verify Email Above to Place Order'
-                      : 'Sign In with Google to Place Order'}
+                      ? 'Confirm Email Above to Order'
+                      : 'Sign In with Google to Order'}
                 </span>
               </button>
             ) : (
@@ -1188,12 +1184,12 @@ export function CartCheckoutDrawer({
                 {submitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Processing...</span>
+                    <span>Sending...</span>
                   </>
                 ) : paymentMethod === 'mpesa' ? (
                   <>
                     <Smartphone className="h-4 w-4 text-amber-400" />
-                    <span>Send M-Pesa Express STK Push ({formatKes(totalKes)})</span>
+                    <span>Pay with M-Pesa Now ({formatKes(totalKes)})</span>
                   </>
                 ) : paymentMethod === 'card' ? (
                   <>
@@ -1203,7 +1199,7 @@ export function CartCheckoutDrawer({
                 ) : (
                   <>
                     <MessageCircle className="h-4 w-4 text-amber-400" />
-                    <span>Send Order via WhatsApp ({formatKes(totalKes)})</span>
+                    <span>Order on WhatsApp ({formatKes(totalKes)})</span>
                   </>
                 )}
               </button>

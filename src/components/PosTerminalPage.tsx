@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertCircle,
+  ArrowDown,
   ArrowLeft,
+  Banknote,
   Barcode,
   CheckCircle2,
   CreditCard,
@@ -18,7 +21,6 @@ import {
   Trash2,
   Wifi,
   WifiOff,
-  Banknote,
 } from 'lucide-react';
 import { formatKes, SCHOOLS } from '../data/schools';
 import { syncFiscalSaleToFirestore } from '../lib/firebase';
@@ -29,6 +31,7 @@ import type {
   StudentGender,
   UniformItem,
 } from '../types/uniform';
+import { OwnerMobileNav, type OwnerSectionKey } from './OwnerMobileNav';
 import type { StaffSession } from './StaffAuthGate';
 import { ThermalReceipt } from './ThermalReceipt';
 
@@ -50,6 +53,7 @@ interface PosCartLine {
 
 interface PosTerminalPageProps {
   session: StaffSession;
+  initialTab?: 'sale' | 'queue' | 'inventory';
   onLogout: () => void;
   onNavigateHome: () => void;
   onNavigateEtimsAdmin: () => void;
@@ -69,16 +73,23 @@ const CATEGORY_FILTERS: Array<'All' | UniformItem['category']> = [
 
 export function PosTerminalPage({
   session,
+  initialTab = 'sale',
   onLogout,
   onNavigateHome,
   onNavigateEtimsAdmin,
 }: PosTerminalPageProps) {
-  const [activeTab, setActiveTab] = useState<'sale' | 'queue' | 'inventory'>('sale');
+  const [activeTab, setActiveTab] = useState<'sale' | 'queue' | 'inventory'>(initialTab);
   const [selectedSchoolId, setSelectedSchoolId] = useState<string>(SCHOOLS[0].id);
   const [selectedGender, setSelectedGender] = useState<StudentGender>('Boys');
   const [selectedCategory, setSelectedCategory] = useState<'All' | UniformItem['category']>('All');
   const [inventory, setInventory] = useState<InventorySkuItem[]>([]);
   const [inventorySearch, setInventorySearch] = useState('');
+  const [inventorySchoolFilter, setInventorySchoolFilter] = useState<string>('ALL');
+  const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [editingSku, setEditingSku] = useState<string | null>(null);
+  const [editingQtyInput, setEditingQtyInput] = useState<string>('');
+  const [stockBusySku, setStockBusySku] = useState<string | null>(null);
+
   const [barcodeInput, setBarcodeInput] = useState('');
   const [scanFeedback, setScanFeedback] = useState<string | null>(null);
 
@@ -109,6 +120,10 @@ export function PosTerminalPage({
 
   const [stkPhoneSending, setStkPhoneSending] = useState(false);
   const [stkPendingCheckoutId, setStkPendingCheckoutId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   const authHeaders = useMemo(
     () => ({
@@ -251,29 +266,28 @@ export function PosTerminalPage({
         headers: authHeaders,
       });
       if (!res.ok) {
-        // Fallback: substring search in loaded inventory
         const match = inventory.find(
           (i) =>
             i.barcode.toLowerCase() === code.toLowerCase() ||
             i.sku.toLowerCase() === code.toLowerCase()
         );
         if (!match) {
-          setScanFeedback(`No SKU or barcode matched "${code}".`);
+          setScanFeedback(`No item matched "${code}".`);
           return;
         }
         addSkuToPosCart(match);
-        setScanFeedback(`Scanned: ${match.schoolName} — ${match.itemName} (${match.size})`);
+        setScanFeedback(`Added: ${match.schoolName} — ${match.itemName} (${match.size})`);
         setBarcodeInput('');
         return;
       }
       const json = (await res.json()) as { item: InventorySkuItem };
       addSkuToPosCart(json.item);
       setScanFeedback(
-        `Added via scanner: ${json.item.schoolName} — ${json.item.itemName} (${json.item.size})`
+        `Added: ${json.item.schoolName} — ${json.item.itemName} (${json.item.size})`
       );
       setBarcodeInput('');
     } catch {
-      setScanFeedback('Barcode lookup failed.');
+      setScanFeedback('Could not look up that code.');
     }
   };
 
@@ -307,7 +321,7 @@ export function PosTerminalPage({
   const handleTriggerPosStkPush = async () => {
     setErrorMsg(null);
     if (!customerPhone.trim()) {
-      setErrorMsg('Enter customer Safaricom phone number to send M-Pesa STK Push.');
+      setErrorMsg('Enter the customer Safaricom phone number first.');
       return;
     }
     if (cartTotals.total < 1) return;
@@ -333,12 +347,12 @@ export function PosTerminalPage({
         error?: string;
       };
       if (!res.ok || !json.CheckoutRequestID) {
-        setErrorMsg(json.error || 'Failed to send STK Push.');
+        setErrorMsg(json.error || 'Could not send M-Pesa prompt.');
         return;
       }
       setStkPendingCheckoutId(json.CheckoutRequestID);
     } catch {
-      setErrorMsg('M-Pesa STK Push request failed.');
+      setErrorMsg('M-Pesa request failed. Try entering the M-Pesa code instead.');
     } finally {
       setStkPhoneSending(false);
     }
@@ -371,11 +385,11 @@ export function PosTerminalPage({
   const handleCompleteWalkInSale = async () => {
     setErrorMsg(null);
     if (posCart.length === 0) {
-      setErrorMsg('Add at least one uniform item to the POS cart.');
+      setErrorMsg('Tap at least one uniform size first.');
       return;
     }
     if (!kraPinValid) {
-      setErrorMsg('Customer KRA PIN must match format e.g. P051234567X or A001234567B.');
+      setErrorMsg('Buyer KRA PIN must look like P051234567X or A001234567B.');
       return;
     }
     if (
@@ -383,7 +397,7 @@ export function PosTerminalPage({
       cashTendered !== '' &&
       cashTenderedNum < cartTotals.total
     ) {
-      setErrorMsg('Cash tendered is less than the total payable.');
+      setErrorMsg('Cash given is less than the total bill.');
       return;
     }
 
@@ -434,7 +448,7 @@ export function PosTerminalPage({
         error?: string;
       };
       if (!res.ok || !json.sale) {
-        setErrorMsg(json.error || 'Failed to complete POS sale.');
+        setErrorMsg(json.error || 'Could not save sale. Please retry.');
         return;
       }
 
@@ -457,7 +471,7 @@ export function PosTerminalPage({
         autoPrintNow: autoPrint,
       });
     } catch {
-      setErrorMsg('Error communicating with Banana Hill POS backend.');
+      setErrorMsg('Server connection error. Please retry.');
     } finally {
       setSubmittingSale(false);
     }
@@ -495,51 +509,110 @@ export function PosTerminalPage({
   };
 
   const handleAdjustStock = async (sku: string, delta: number) => {
-    await fetch('/api/pos/inventory/adjust', {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ sku, delta }),
-    });
-    await loadInventory();
+    setStockBusySku(sku);
+    try {
+      await fetch('/api/pos/inventory/adjust', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ sku, delta }),
+      });
+      await loadInventory();
+    } finally {
+      setStockBusySku(null);
+    }
   };
+
+  const handleSetExactStock = async (sku: string) => {
+    const parsed = Number(editingQtyInput);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    setStockBusySku(sku);
+    try {
+      await fetch('/api/pos/inventory/adjust', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ sku, exactQty: Math.round(parsed) }),
+      });
+      setEditingSku(null);
+      setEditingQtyInput('');
+      await loadInventory();
+    } finally {
+      setStockBusySku(null);
+    }
+  };
+
+  const lowStockCount = useMemo(
+    () => inventory.filter((i) => i.stockQty <= i.reorderLevel).length,
+    [inventory]
+  );
 
   const filteredInventoryAll = useMemo(() => {
     const q = inventorySearch.trim().toLowerCase();
-    if (!q) return inventory.slice(0, 80);
     return inventory
-      .filter(
-        (i) =>
-          i.sku.toLowerCase().includes(q) ||
-          i.barcode.toLowerCase().includes(q) ||
-          i.schoolName.toLowerCase().includes(q) ||
-          i.itemName.toLowerCase().includes(q) ||
-          i.size.toLowerCase().includes(q)
-      )
+      .filter((i) => {
+        if (inventorySchoolFilter !== 'ALL' && i.schoolId !== inventorySchoolFilter) return false;
+        if (lowStockOnly && i.stockQty > i.reorderLevel) return false;
+        if (q) {
+          return (
+            i.sku.toLowerCase().includes(q) ||
+            i.barcode.toLowerCase().includes(q) ||
+            i.schoolName.toLowerCase().includes(q) ||
+            i.itemName.toLowerCase().includes(q) ||
+            i.size.toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
       .slice(0, 100);
-  }, [inventory, inventorySearch]);
+  }, [inventory, inventorySearch, inventorySchoolFilter, lowStockOnly]);
 
   const unprintedOnlineCount = onlineQueue.filter((o) => o.printedCount === 0).length;
+  const totalCartQty = posCart.reduce((s, i) => s + i.quantity, 0);
+
+  const activeMobileSection: OwnerSectionKey =
+    activeTab === 'queue' ? 'orders' : activeTab === 'inventory' ? 'stock' : 'sell';
+
+  const handleMobileNav = (section: OwnerSectionKey) => {
+    if (section === 'sell') {
+      setActiveTab('sale');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (section === 'orders') {
+      setActiveTab('queue');
+      loadOnlineQueue();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (section === 'stock') {
+      setActiveTab('inventory');
+      loadInventory();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (section === 'sales') {
+      onNavigateEtimsAdmin();
+    }
+  };
 
   return (
     <div className="min-h-screen bg-[#F5F6F8] text-slate-900">
-      {/* POS Top Terminal Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#0B1B42] text-white">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
+      {/* Compact Mobile-Friendly Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#0B1B42] text-white print:hidden">
+        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-2 px-3 sm:h-auto sm:px-6 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={onNavigateHome}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
+              aria-label="Back to Main Website"
+              className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/15 px-2.5 text-xs font-medium text-slate-200 hover:bg-white/10 sm:min-h-9 sm:min-w-0 sm:px-3"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Storefront</span>
+              <ArrowLeft className="h-4 w-4 shrink-0" />
+              <span className="hidden sm:inline">Main Website</span>
             </button>
-            <div>
-              <h1 className="font-display text-base font-semibold sm:text-lg">
-                Banana Hill Walk-In POS &amp; Print Desk
+            <div className="min-w-0">
+              <h1 className="truncate font-display text-base font-semibold sm:text-lg">
+                {activeTab === 'queue'
+                  ? 'Website Orders'
+                  : activeTab === 'inventory'
+                    ? 'Shop Stock'
+                    : 'Shop Till'}
               </h1>
-              <p className="text-[11px] text-slate-300">
-                Cashier: {session.staff.name} · Branch 00 · KRA PIN{' '}
+              <p className="hidden text-[11px] text-slate-300 sm:block">
+                Cashier: {session.staff.name} · KRA PIN{' '}
                 <span className="font-mono text-amber-300">
                   {taxConfig?.taxpayerPin || 'P051234567X'}
                 </span>
@@ -547,13 +620,12 @@ export function PosTerminalPage({
             </div>
           </div>
 
-          {/* Terminal Controls: Connectivity Mode, Roll Width, Auto-Print, eTIMS Admin */}
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <div className="flex items-center gap-1.5 text-xs sm:gap-2.5">
             <button
               type="button"
               onClick={() => setSimulateOffline((prev) => !prev)}
-              title="Toggle VSCU offline resilience mode"
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+              title="Turn Offline Mode on when internet is down"
+              className={`inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 font-semibold transition-colors sm:min-h-9 sm:px-3 ${
                 simulateOffline
                   ? 'bg-amber-400 text-[#0B1B42]'
                   : 'border border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
@@ -561,13 +633,15 @@ export function PosTerminalPage({
             >
               {simulateOffline ? (
                 <>
-                  <WifiOff className="h-3.5 w-3.5" />
-                  <span>Offline VSCU Queue</span>
+                  <WifiOff className="h-4 w-4 shrink-0" />
+                  <span className="hidden sm:inline">Internet: Offline (Save Later)</span>
+                  <span className="sm:hidden">Offline</span>
                 </>
               ) : (
                 <>
-                  <Wifi className="h-3.5 w-3.5" />
-                  <span>eTIMS Online</span>
+                  <Wifi className="h-4 w-4 shrink-0" />
+                  <span className="hidden sm:inline">Internet: Online</span>
+                  <span className="sm:hidden">Online</span>
                 </>
               )}
             </button>
@@ -575,46 +649,46 @@ export function PosTerminalPage({
             <button
               type="button"
               onClick={() => setPaperWidth((w) => (w === '80mm' ? '58mm' : '80mm'))}
-              className="cursor-pointer rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 font-mono text-[11px] font-semibold hover:bg-white/20"
+              className="hidden cursor-pointer rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 font-mono text-[11px] font-semibold hover:bg-white/20 md:inline-flex"
             >
-              Roll: {paperWidth}
+              Paper: {paperWidth}
             </button>
 
             <button
               type="button"
               onClick={() => setAutoPrint((p) => !p)}
-              className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+              className={`hidden cursor-pointer rounded-lg px-2.5 py-1.5 text-[11px] font-semibold md:inline-flex ${
                 autoPrint
                   ? 'bg-white text-[#0B1B42]'
                   : 'border border-white/15 text-slate-300'
               }`}
             >
-              Auto-Print: {autoPrint ? 'ON' : 'OFF'}
+              Auto Print: {autoPrint ? 'ON' : 'OFF'}
             </button>
 
             <button
               type="button"
               onClick={onNavigateEtimsAdmin}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 font-bold text-[#0B1B42] hover:bg-amber-300"
+              className="hidden cursor-pointer items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 font-bold text-[#0B1B42] hover:bg-amber-300 md:inline-flex"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
-              <span>eTIMS &amp; Z-Report</span>
+              <span>Daily Sales &amp; KRA</span>
             </button>
 
             <button
               type="button"
               onClick={onLogout}
-              aria-label="Lock POS Terminal"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/15 px-2.5 py-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
+              aria-label="Lock Shop Till"
+              className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-lg border border-white/15 px-2.5 text-slate-300 hover:bg-white/10 hover:text-white sm:min-h-9 sm:min-w-0 sm:px-2.5"
             >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Lock</span>
+              <LogOut className="h-4 w-4" />
+              <span className="hidden sm:inline">Lock</span>
             </button>
           </div>
         </div>
 
-        {/* Sub-navigation Tabs */}
-        <div className="border-t border-white/10 bg-[#07122D] px-4 sm:px-6">
+        {/* Desktop Sub-navigation Tabs (Hidden on Mobile — replaced by OwnerMobileNav) */}
+        <div className="hidden border-t border-white/10 bg-[#07122D] px-6 md:block">
           <div className="mx-auto flex max-w-[1440px] gap-2 py-2">
             <button
               type="button"
@@ -625,7 +699,7 @@ export function PosTerminalPage({
                   : 'text-slate-300 hover:text-white'
               }`}
             >
-              Walk-In Counter Sale
+              1. New Counter Sale
             </button>
             <button
               type="button"
@@ -639,7 +713,7 @@ export function PosTerminalPage({
                   : 'text-slate-300 hover:text-white'
               }`}
             >
-              <span>Online Order Print Queue ({onlineQueue.length})</span>
+              <span>2. Website Orders to Pack ({onlineQueue.length})</span>
               {unprintedOnlineCount > 0 && (
                 <span className="rounded bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#0B1B42]">
                   {unprintedOnlineCount} NEW
@@ -658,57 +732,55 @@ export function PosTerminalPage({
                   : 'text-slate-300 hover:text-white'
               }`}
             >
-              Shared Inventory Stock
+              3. Check &amp; Update Stock
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1440px] p-4 sm:p-6">
+      <main className="mx-auto max-w-[1440px] p-3 pb-32 sm:p-6 md:pb-8">
         {activeTab === 'sale' && (
-          <div className="grid gap-6 lg:grid-cols-12">
+          <div className="grid gap-5 lg:grid-cols-12 lg:gap-6">
             {/* LEFT PANE: Scanner, School Selector, Category Tabs & Size Grid */}
             <div className="space-y-4 lg:col-span-7">
               {/* Barcode Scanner Input */}
               <form
                 onSubmit={handleBarcodeScan}
-                className="flex flex-col gap-2 rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200 sm:flex-row sm:items-center"
+                className="flex flex-col gap-2 rounded-2xl bg-white p-3.5 shadow-xs ring-1 ring-slate-200 sm:flex-row sm:items-center sm:p-4"
               >
                 <div className="relative flex-1">
-                  <Barcode className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-[#0B1B42]" />
+                  <Barcode className="pointer-events-none absolute left-3.5 top-3.5 h-4 w-4 text-[#0B1B42]" />
                   <input
                     type="text"
                     value={barcodeInput}
                     onChange={(e) => setBarcodeInput(e.target.value)}
-                    placeholder="Scan barcode or type SKU (e.g. BUC-KARUR-B-SHIRT-30 or 61601101018)..."
-                    className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-10 pr-3 font-mono text-xs text-slate-900 focus:border-[#0B1B42] focus:bg-white focus:outline-none"
+                    placeholder="Scan barcode or type item code..."
+                    className="min-h-11 w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-10 pr-3 font-mono text-xs text-slate-900 focus:border-[#0B1B42] focus:bg-white focus:outline-none"
                   />
                 </div>
                 <button
                   type="submit"
-                  className="cursor-pointer rounded-xl bg-[#0B1B42] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#162C63] whitespace-nowrap"
+                  className="min-h-11 cursor-pointer rounded-xl bg-[#0B1B42] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#162C63] whitespace-nowrap"
                 >
-                  Scan / Add SKU
+                  Find / Add
                 </button>
               </form>
 
               {scanFeedback && (
-                <p className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-medium text-blue-950">
+                <p className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-medium text-blue-950">
                   {scanFeedback}
                 </p>
               )}
 
               {/* School & Gender Selector */}
-              <div className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200">
+              <div className="rounded-2xl bg-white p-3.5 shadow-xs ring-1 ring-slate-200 sm:p-4">
                 <div className="grid gap-3 sm:grid-cols-12 sm:items-center">
                   <label className="block text-xs sm:col-span-8">
-                    <span className="mb-1 block font-semibold text-slate-700">
-                      Select School (30 Kiambu Schools)
-                    </span>
+                    <span className="mb-1 block font-semibold text-slate-700">Pick School</span>
                     <select
                       value={selectedSchoolId}
                       onChange={(e) => setSelectedSchoolId(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900 focus:border-[#0B1B42] focus:outline-none"
+                      className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-[#0B1B42] focus:outline-none"
                     >
                       {SCHOOLS.map((s) => (
                         <option key={s.id} value={s.id}>
@@ -720,7 +792,7 @@ export function PosTerminalPage({
 
                   <div className="sm:col-span-4">
                     <span className="mb-1 block text-xs font-semibold text-slate-700">
-                      Student Kit
+                      Boy or Girl
                     </span>
                     <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-50 p-1">
                       {(['Boys', 'Girls'] as StudentGender[]).map((g) => {
@@ -733,7 +805,7 @@ export function PosTerminalPage({
                             type="button"
                             disabled={disabled}
                             onClick={() => setSelectedGender(g)}
-                            className={`cursor-pointer rounded-lg py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                            className={`min-h-10 cursor-pointer rounded-lg py-2 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                               selectedGender === g
                                 ? 'bg-[#0B1B42] text-white'
                                 : 'text-slate-600 hover:bg-white'
@@ -747,14 +819,14 @@ export function PosTerminalPage({
                   </div>
                 </div>
 
-                {/* Category Tabs */}
-                <div className="mt-4 flex flex-wrap gap-1.5 border-t border-slate-100 pt-3">
+                {/* Category Tabs (Horizontal scroll on mobile, wrap on desktop) */}
+                <div className="mt-3.5 flex gap-1.5 overflow-x-auto border-t border-slate-100 pt-3 pb-1 sm:flex-wrap sm:pb-0">
                   {CATEGORY_FILTERS.map((cat) => (
                     <button
                       key={cat}
                       type="button"
                       onClick={() => setSelectedCategory(cat)}
-                      className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      className={`min-h-10 shrink-0 cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                         selectedCategory === cat
                           ? 'bg-amber-400 text-[#0B1B42]'
                           : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -782,7 +854,7 @@ export function PosTerminalPage({
                   groupedSchoolItems.map((group) => (
                     <div
                       key={`${selectedSchoolId}-${selectedGender}-${group.itemId}`}
-                      className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200"
+                      className="rounded-2xl bg-white p-3.5 shadow-xs ring-1 ring-slate-200 sm:p-4"
                     >
                       <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
                         <div>
@@ -808,7 +880,7 @@ export function PosTerminalPage({
                               type="button"
                               disabled={outOfStock}
                               onClick={() => addSkuToPosCart(skuRow)}
-                              className={`flex cursor-pointer flex-col justify-between rounded-xl border p-2.5 text-left transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 ${
+                              className={`flex min-h-14 cursor-pointer flex-col justify-between rounded-xl border p-2.5 text-left transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 ${
                                 lowStock
                                   ? 'border-amber-300 bg-amber-50/50 hover:border-amber-500'
                                   : 'border-slate-200 bg-slate-50/60 hover:border-[#0B1B42] hover:bg-white'
@@ -819,7 +891,7 @@ export function PosTerminalPage({
                               </span>
                               <div className="mt-1.5 flex items-center justify-between text-[10px]">
                                 <span
-                                  className={`font-mono font-semibold ${
+                                  className={`font-mono font-semibold tabular-nums ${
                                     outOfStock
                                       ? 'text-rose-700'
                                       : lowStock
@@ -843,23 +915,23 @@ export function PosTerminalPage({
               </div>
             </div>
 
-            {/* RIGHT PANE: Live POS Cart, Customer KRA PIN & Payment */}
-            <div className="lg:col-span-5">
-              <div className="sticky top-32 space-y-4 rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
+            {/* RIGHT PANE: Live POS Cart, Customer Details & Payment */}
+            <div id="pos-checkout-bill" className="lg:col-span-5">
+              <div className="sticky top-28 space-y-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:p-5">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                   <div className="flex items-center gap-2">
                     <ShoppingBag className="h-4 w-4 text-[#0B1B42]" />
                     <h2 className="font-display text-base font-semibold text-slate-900">
-                      Counter Bill ({posCart.reduce((s, i) => s + i.quantity, 0)} items)
+                      Customer Bill ({totalCartQty} {totalCartQty === 1 ? 'item' : 'items'})
                     </h2>
                   </div>
                   {posCart.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setPosCart([])}
-                      className="cursor-pointer text-xs font-semibold text-rose-700 hover:underline"
+                      className="min-h-9 cursor-pointer px-2 text-xs font-semibold text-rose-700 hover:underline"
                     >
-                      Clear Cart
+                      Clear Bill
                     </button>
                   )}
                 </div>
@@ -867,10 +939,10 @@ export function PosTerminalPage({
                 {/* POS Line Items */}
                 {posCart.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 py-10 text-center text-xs text-slate-500">
-                    Tap any size tile on the left or scan a garment barcode to start billing.
+                    Tap any uniform size to add it to the customer bill.
                   </div>
                 ) : (
-                  <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1">
+                  <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
                     {posCart.map((line) => (
                       <div
                         key={line.sku}
@@ -882,8 +954,7 @@ export function PosTerminalPage({
                               {line.itemName} ({line.size})
                             </p>
                             <p className="truncate text-[11px] text-slate-500">
-                              {line.schoolName} · {line.gender} ·{' '}
-                              <span className="font-mono">{line.sku}</span>
+                              {line.schoolName} · {line.gender}
                             </p>
                           </div>
                           <button
@@ -891,10 +962,10 @@ export function PosTerminalPage({
                             onClick={() =>
                               setPosCart((prev) => prev.filter((p) => p.sku !== line.sku))
                             }
-                            aria-label="Remove line"
-                            className="cursor-pointer text-slate-400 hover:text-rose-600"
+                            aria-label="Remove item"
+                            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
 
@@ -902,6 +973,7 @@ export function PosTerminalPage({
                           <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white">
                             <button
                               type="button"
+                              aria-label="Decrease quantity"
                               onClick={() =>
                                 setPosCart((prev) =>
                                   prev
@@ -913,15 +985,16 @@ export function PosTerminalPage({
                                     .filter((p) => p.quantity > 0)
                                 )
                               }
-                              className="flex h-7 w-7 cursor-pointer items-center justify-center hover:bg-slate-50"
+                              className="flex h-10 w-10 cursor-pointer items-center justify-center hover:bg-slate-50 sm:h-8 sm:w-8"
                             >
-                              <Minus className="h-3 w-3" />
+                              <Minus className="h-3.5 w-3.5" />
                             </button>
-                            <span className="w-7 text-center font-mono font-semibold tabular-nums">
+                            <span className="w-8 text-center font-mono font-semibold tabular-nums">
                               {line.quantity}
                             </span>
                             <button
                               type="button"
+                              aria-label="Increase quantity"
                               onClick={() =>
                                 setPosCart((prev) =>
                                   prev.map((p) =>
@@ -931,13 +1004,13 @@ export function PosTerminalPage({
                                   )
                                 )
                               }
-                              className="flex h-7 w-7 cursor-pointer items-center justify-center hover:bg-slate-50"
+                              className="flex h-10 w-10 cursor-pointer items-center justify-center hover:bg-slate-50 sm:h-8 sm:w-8"
                             >
-                              <Plus className="h-3 w-3" />
+                              <Plus className="h-3.5 w-3.5" />
                             </button>
                           </div>
 
-                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700">
+                          <label className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700">
                             <input
                               type="checkbox"
                               checked={line.embroidery}
@@ -950,9 +1023,9 @@ export function PosTerminalPage({
                                   )
                                 )
                               }
-                              className="accent-[#0B1B42]"
+                              className="h-4 w-4 accent-[#0B1B42]"
                             />
-                            <span>+Embroidery (KES 150)</span>
+                            <span>+Name Tag / Badge (KES 150)</span>
                           </label>
 
                           <span className="font-mono font-bold text-slate-900 tabular-nums">
@@ -966,7 +1039,7 @@ export function PosTerminalPage({
                   </div>
                 )}
 
-                {/* Customer & B2B KRA PIN */}
+                {/* Customer & Discount */}
                 <div className="grid gap-2.5 border-t border-slate-100 pt-3 sm:grid-cols-2">
                   <label className="block text-xs">
                     <span className="mb-1 block font-medium text-slate-600">
@@ -977,31 +1050,31 @@ export function PosTerminalPage({
                       value={customerName}
                       onChange={(e) => setCustomerName(e.target.value)}
                       placeholder="Walk-In Parent"
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-[#0B1B42] focus:outline-none"
+                      className="min-h-11 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[#0B1B42] focus:outline-none sm:min-h-9"
                     />
                   </label>
                   <label className="block text-xs">
                     <span className="mb-1 block font-medium text-slate-600">
-                      Phone (M-Pesa / SMS)
+                      Phone Number (optional)
                     </span>
                     <input
                       type="tel"
                       value={customerPhone}
                       onChange={(e) => setCustomerPhone(e.target.value)}
                       placeholder="07XX XXX XXX"
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs focus:border-[#0B1B42] focus:outline-none"
+                      className="min-h-11 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs focus:border-[#0B1B42] focus:outline-none sm:min-h-9"
                     />
                   </label>
                   <label className="block text-xs">
                     <span className="mb-1 block font-medium text-slate-600">
-                      Buyer KRA PIN (B2B eTIMS)
+                      Buyer KRA PIN (optional)
                     </span>
                     <input
                       type="text"
                       value={customerKraPin}
                       onChange={(e) => setCustomerKraPin(e.target.value.toUpperCase())}
                       placeholder="e.g. P051234567X"
-                      className={`w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs uppercase focus:outline-none ${
+                      className={`min-h-11 w-full rounded-lg border px-3 py-2 font-mono text-xs uppercase focus:outline-none sm:min-h-9 ${
                         kraPinValid
                           ? 'border-slate-200 focus:border-[#0B1B42]'
                           : 'border-rose-400 bg-rose-50'
@@ -1010,7 +1083,7 @@ export function PosTerminalPage({
                   </label>
                   <label className="block text-xs">
                     <span className="mb-1 block font-medium text-slate-600">
-                      Counter Discount (KES)
+                      Discount (KES)
                     </span>
                     <input
                       type="number"
@@ -1018,7 +1091,7 @@ export function PosTerminalPage({
                       value={discountKes || ''}
                       onChange={(e) => setDiscountKes(Math.max(0, Number(e.target.value || 0)))}
                       placeholder="0"
-                      className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs focus:border-[#0B1B42] focus:outline-none"
+                      className="min-h-11 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs focus:border-[#0B1B42] focus:outline-none sm:min-h-9"
                     />
                   </label>
                 </div>
@@ -1026,7 +1099,7 @@ export function PosTerminalPage({
                 {/* Payment Mode Selector */}
                 <div className="space-y-2.5 border-t border-slate-100 pt-3">
                   <span className="block text-xs font-semibold text-slate-800">
-                    Payment Method
+                    How is the Customer Paying?
                   </span>
                   <div className="grid grid-cols-4 gap-1.5">
                     {(
@@ -1043,13 +1116,13 @@ export function PosTerminalPage({
                           key={m.id}
                           type="button"
                           onClick={() => setPaymentMethod(m.id)}
-                          className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border py-2 text-[11px] font-semibold transition-colors ${
+                          className={`flex min-h-12 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border py-2 text-[11px] font-semibold transition-colors ${
                             paymentMethod === m.id
                               ? 'border-[#0B1B42] bg-[#0B1B42] text-white'
                               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                           }`}
                         >
-                          <Icon className="h-3.5 w-3.5" />
+                          <Icon className="h-4 w-4" />
                           <span>{m.label}</span>
                         </button>
                       );
@@ -1059,14 +1132,14 @@ export function PosTerminalPage({
                   {paymentMethod === 'CASH' && (
                     <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-slate-700">Cash Tendered (KES):</span>
+                        <span className="font-medium text-slate-700">Cash Given (KES):</span>
                         <input
                           type="number"
                           min={0}
                           value={cashTendered}
                           onChange={(e) => setCashTendered(e.target.value)}
                           placeholder={String(cartTotals.total)}
-                          className="w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-right font-mono font-semibold"
+                          className="min-h-11 w-32 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-right font-mono font-semibold sm:min-h-9"
                         />
                       </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1075,15 +1148,15 @@ export function PosTerminalPage({
                             key={i}
                             type="button"
                             onClick={() => setCashTendered(String(amt))}
-                            className="cursor-pointer rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] font-semibold hover:border-[#0B1B42]"
+                            className="min-h-9 cursor-pointer rounded border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-semibold hover:border-[#0B1B42]"
                           >
                             {i === 0 ? 'Exact' : formatKes(amt)}
                           </button>
                         ))}
                       </div>
                       {cashTendered !== '' && (
-                        <p className="mt-2 flex justify-between font-mono font-bold text-emerald-700">
-                          <span>Change Due:</span>
+                        <p className="mt-2 flex justify-between font-mono font-bold text-emerald-700 tabular-nums">
+                          <span>Change to Return:</span>
                           <span>{formatKes(cashChangeDue)}</span>
                         </p>
                       )}
@@ -1098,10 +1171,10 @@ export function PosTerminalPage({
                         onChange={(e) => setPaymentRef(e.target.value.toUpperCase())}
                         placeholder={
                           paymentMethod === 'MPESA'
-                            ? 'Enter M-Pesa Code (Paybill 222111 · Acc 446699) or send STK'
-                            : 'Enter Card PDQ Auth Code'
+                            ? 'M-Pesa Code (Paybill 222111 · Acc 446699)'
+                            : 'Card PDQ Auth Code'
                         }
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase"
+                        className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs uppercase sm:min-h-9"
                       />
                       {paymentMethod === 'MPESA' && (
                         <div className="flex flex-wrap gap-2">
@@ -1109,17 +1182,17 @@ export function PosTerminalPage({
                             type="button"
                             disabled={stkPhoneSending || cartTotals.total < 1}
                             onClick={handleTriggerPosStkPush}
-                            className="cursor-pointer rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                            className="min-h-11 cursor-pointer rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
                           >
-                            {stkPhoneSending ? 'Sending...' : 'Send STK Push to Customer'}
+                            {stkPhoneSending ? 'Sending...' : 'Send M-Pesa Prompt to Customer'}
                           </button>
                           {stkPendingCheckoutId && (
                             <button
                               type="button"
                               onClick={handleConfirmPosSandboxStk}
-                              className="cursor-pointer rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-bold text-[#0B1B42]"
+                              className="min-h-11 cursor-pointer rounded-lg bg-amber-400 px-3.5 py-2 text-xs font-bold text-[#0B1B42]"
                             >
-                              Confirm Sandbox PIN
+                              Confirm Test Payment
                             </button>
                           )}
                         </div>
@@ -1132,7 +1205,7 @@ export function PosTerminalPage({
                       <div className="grid grid-cols-2 gap-2">
                         <label className="block">
                           <span className="mb-1 block text-[11px] font-medium text-slate-600">
-                            Cash Portion (KES)
+                            Cash Part (KES)
                           </span>
                           <input
                             type="number"
@@ -1141,14 +1214,14 @@ export function PosTerminalPage({
                             value={splitCash}
                             onChange={(e) => setSplitCash(e.target.value)}
                             placeholder="0"
-                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                            className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono sm:min-h-9"
                           />
                         </label>
                         <div className="block">
                           <span className="mb-1 block text-[11px] font-medium text-slate-600">
                             M-Pesa Balance
                           </span>
-                          <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono font-semibold text-[#0B1B42]">
+                          <div className="flex min-h-11 items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono font-semibold text-[#0B1B42] sm:min-h-9">
                             {formatKes(splitMpesaNum)}
                           </div>
                         </div>
@@ -1158,10 +1231,28 @@ export function PosTerminalPage({
                         value={splitMpesaRef}
                         onChange={(e) => setSplitMpesaRef(e.target.value.toUpperCase())}
                         placeholder="M-Pesa Code for balance (optional)"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase"
+                        className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase sm:min-h-9"
                       />
                     </div>
                   )}
+                </div>
+
+                {/* Receipt Paper Settings on Mobile (Compact) */}
+                <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-600 md:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setPaperWidth((w) => (w === '80mm' ? '58mm' : '80mm'))}
+                    className="min-h-9 cursor-pointer rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-mono font-semibold"
+                  >
+                    Receipt Size: {paperWidth}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAutoPrint((p) => !p)}
+                    className="min-h-9 cursor-pointer rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-semibold"
+                  >
+                    Auto Print: {autoPrint ? 'ON' : 'OFF'}
+                  </button>
                 </div>
 
                 {/* Summary & Complete Button */}
@@ -1174,7 +1265,7 @@ export function PosTerminalPage({
                   </div>
                   {cartTotals.embroidery > 0 && (
                     <div className="flex justify-between text-slate-600">
-                      <span>Embroidery Add-On</span>
+                      <span>Name Tag / Badge</span>
                       <span className="font-mono tabular-nums">
                         {formatKes(cartTotals.embroidery)}
                       </span>
@@ -1182,14 +1273,14 @@ export function PosTerminalPage({
                   )}
                   {cartTotals.discount > 0 && (
                     <div className="flex justify-between text-emerald-700">
-                      <span>Counter Discount</span>
+                      <span>Discount</span>
                       <span className="font-mono tabular-nums">
                         -{formatKes(cartTotals.discount)}
                       </span>
                     </div>
                   )}
                   <div className="flex justify-between text-slate-500">
-                    <span>{cartTotals.isVat ? 'Incl. 16% VAT' : 'Tax (Non-VAT / Exempt)'}</span>
+                    <span>{cartTotals.isVat ? 'Incl. 16% VAT' : 'No VAT (Exempt)'}</span>
                     <span className="font-mono tabular-nums">
                       KES {cartTotals.vat.toFixed(2)}
                     </span>
@@ -1217,10 +1308,10 @@ export function PosTerminalPage({
                   <Printer className="h-4 w-4" />
                   <span>
                     {submittingSale
-                      ? 'Fiscalizing & Printing...'
+                      ? 'Saving & Printing...'
                       : simulateOffline
-                        ? 'Save Offline & Print Provisional'
-                        : 'Complete Sale & Print Receipt'}
+                        ? 'Save Offline & Print Receipt'
+                        : 'Finish Sale & Print Receipt'}
                   </span>
                 </button>
               </div>
@@ -1228,38 +1319,63 @@ export function PosTerminalPage({
           </div>
         )}
 
-        {/* TAB 2: Online Order Print Queue */}
+        {/* Mobile Floating Bill Jump Button on Sale Screen */}
+        {activeTab === 'sale' && posCart.length > 0 && (
+          <div className="fixed inset-x-3 bottom-[4.5rem] z-30 lg:hidden print:hidden">
+            <button
+              type="button"
+              onClick={() =>
+                document
+                  .getElementById('pos-checkout-bill')
+                  ?.scrollIntoView({ behavior: 'smooth' })
+              }
+              className="flex min-h-12 w-full cursor-pointer items-center justify-between rounded-xl bg-[#0B1B42] px-4 text-xs font-bold text-white shadow-xl ring-1 ring-amber-400/50"
+            >
+              <span className="flex items-center gap-2">
+                <ShoppingBag className="h-4 w-4 text-amber-400" />
+                <span>
+                  See Bill &amp; Pay ({totalCartQty} {totalCartQty === 1 ? 'item' : 'items'})
+                </span>
+              </span>
+              <span className="flex items-center gap-1.5 font-mono text-amber-300 tabular-nums">
+                {formatKes(cartTotals.total)}
+                <ArrowDown className="h-3.5 w-3.5" />
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* TAB 2: Website Orders Ready to Pack */}
         {activeTab === 'queue' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="font-display text-xl font-semibold text-slate-900">
-                  Online Storefront Print &amp; Packing Queue
+                  Website Orders Ready to Pack
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Paid website orders routed automatically through KRA eTIMS — ready for thermal
-                  packing slips &amp; customer receipts.
+                  Paid orders from parents on the website show up here so you can pack them and
+                  print receipts.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={loadOnlineQueue}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold hover:bg-slate-50"
+                className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold hover:bg-slate-50"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                <span>Refresh Queue</span>
+                <span>Refresh List</span>
               </button>
             </div>
 
             {onlineQueue.length === 0 ? (
-              <div className="rounded-2xl bg-white p-12 text-center shadow-xs ring-1 ring-slate-200">
+              <div className="rounded-2xl bg-white p-10 text-center shadow-xs ring-1 ring-slate-200">
                 <Package className="mx-auto mb-3 h-8 w-8 text-slate-400" />
                 <p className="font-display text-base font-semibold text-slate-900">
-                  No paid online orders in queue yet
+                  No new website orders yet
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Completed M-Pesa Express and Card website orders appear here immediately for
-                  packing and printing.
+                  When a parent pays online with M-Pesa or Card, their order appears right here.
                 </p>
               </div>
             ) : (
@@ -1267,7 +1383,7 @@ export function PosTerminalPage({
                 {onlineQueue.map((order) => (
                   <div
                     key={order.saleId}
-                    className="flex flex-col justify-between rounded-2xl bg-white p-5 shadow-xs ring-1 ring-slate-200"
+                    className="flex flex-col justify-between rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200 sm:p-5"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
@@ -1281,48 +1397,51 @@ export function PosTerminalPage({
                           </p>
                         </div>
                         <span
-                          className={`rounded-md px-2.5 py-1 text-[11px] font-bold ${
+                          className={`text-xs font-bold ${
                             order.packingStatus === 'DISPATCHED'
-                              ? 'bg-emerald-100 text-emerald-800'
+                              ? 'text-emerald-700'
                               : order.packingStatus === 'PACKED'
-                                ? 'bg-blue-100 text-blue-900'
-                                : 'bg-amber-100 text-amber-900'
+                                ? 'text-[#1E3A8A]'
+                                : 'text-amber-700'
                           }`}
                         >
-                          {order.packingStatus || 'PENDING_PACK'}
+                          {order.packingStatus === 'DISPATCHED'
+                            ? 'Sent Out'
+                            : order.packingStatus === 'PACKED'
+                              ? 'Packed'
+                              : 'Needs Packing'}
                         </span>
                       </div>
 
                       <div className="mt-3 space-y-1.5 text-xs text-slate-700">
                         <p>
-                          <strong className="text-slate-900">Fulfilment:</strong>{' '}
-                          {order.fulfilmentMethod === 'boda' ? 'Same-Day Boda Rider' : '2-Hr Shop Pickup'}{' '}
-                          ({order.deliveryArea || 'Banana Hill'})
+                          <strong className="text-slate-900">Pickup / Delivery:</strong>{' '}
+                          {order.fulfilmentMethod === 'boda' ? 'Boda Delivery' : 'Shop Pickup'} (
+                          {order.deliveryArea || 'Banana Hill'})
                         </p>
                         <p>
-                          <strong className="text-slate-900">Items:</strong> {order.itemsSummary}
+                          <strong className="text-slate-900">Uniforms:</strong> {order.itemsSummary}
                         </p>
-                        <p className="font-mono">
-                          <strong className="font-sans text-slate-900">Total Paid:</strong>{' '}
+                        <p className="font-mono tabular-nums">
+                          <strong className="font-sans text-slate-900">Paid:</strong>{' '}
                           {formatKes(order.totalAmountKes)} ({order.paymentMethod} ·{' '}
                           {order.paymentRef})
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          KRA eTIMS: {order.etimsStatus} · CU Inv:{' '}
-                          {order.kraControlUnitInvoiceNumber || 'Pending'} · Printed{' '}
-                          {order.printedCount}x
+                          KRA Receipt: {order.etimsStatus === 'SYNCED' ? 'Sent' : 'Waiting'} ·
+                          Printed {order.printedCount}x
                         </p>
                       </div>
                     </div>
 
-                    <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                    <div className="mt-4 flex flex-col gap-2 border-t border-slate-100 pt-3 sm:flex-row">
                       <button
                         type="button"
                         onClick={() => handlePrintOnlineOrder(order)}
-                        className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#0B1B42] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#162C63] whitespace-nowrap"
+                        className="inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#0B1B42] px-4 py-2 text-xs font-bold text-white hover:bg-[#162C63] whitespace-nowrap"
                       >
-                        <Printer className="h-3.5 w-3.5 text-amber-400" />
-                        <span>Print Packing &amp; eTIMS Receipt</span>
+                        <Printer className="h-4 w-4 text-amber-400" />
+                        <span>Print Order Receipt</span>
                       </button>
                       {order.packingStatus !== 'DISPATCHED' && (
                         <button
@@ -1333,11 +1452,11 @@ export function PosTerminalPage({
                               order.packingStatus === 'PACKED' ? 'DISPATCHED' : 'PACKED'
                             )
                           }
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                          className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
                         >
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
+                          <CheckCircle2 className="h-4 w-4 text-emerald-700" />
                           <span>
-                            {order.packingStatus === 'PACKED' ? 'Mark Dispatched' : 'Mark Packed'}
+                            {order.packingStatus === 'PACKED' ? 'Mark Sent Out' : 'Mark Packed'}
                           </span>
                         </button>
                       )}
@@ -1349,97 +1468,312 @@ export function PosTerminalPage({
           </div>
         )}
 
-        {/* TAB 3: Shared Inventory Manager */}
+        {/* TAB 3: Shared Stock Manager (Mobile Cards + Desktop Table + Set Count) */}
         {activeTab === 'inventory' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
               <div>
                 <h2 className="font-display text-xl font-semibold text-slate-900">
-                  Unified Store &amp; Website Stock Ledger
+                  Shop Stock Count
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Every online checkout and walk-in POS sale deducts from this shared inventory in
-                  real time.
+                  Every sale at the counter or on the website updates stock here. Tap{' '}
+                  <strong>Set Count</strong> to type the exact number on your shelf.
                 </p>
               </div>
-              <div className="relative w-full sm:w-80">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <p className="font-mono text-xs font-semibold text-slate-700 tabular-nums">
+                {inventory.length} items ·{' '}
+                <span className={lowStockCount > 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                  {lowStockCount} low on stock
+                </span>
+              </p>
+            </div>
+
+            {/* Stock Filters (School, Low Stock Only, Search) */}
+            <div className="grid gap-2.5 rounded-2xl bg-white p-3.5 shadow-xs ring-1 ring-slate-200 sm:grid-cols-12 sm:p-4">
+              <div className="relative sm:col-span-5">
+                <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-slate-400" />
                 <input
                   type="text"
                   value={inventorySearch}
                   onChange={(e) => setInventorySearch(e.target.value)}
-                  placeholder="Search SKU, barcode, school, item..."
-                  className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs focus:border-[#0B1B42] focus:outline-none"
+                  placeholder="Search item, size, or barcode..."
+                  className="min-h-11 w-full rounded-xl border border-slate-300 bg-slate-50 py-2 pl-9 pr-3 text-xs focus:border-[#0B1B42] focus:bg-white focus:outline-none"
                 />
+              </div>
+
+              <div className="sm:col-span-4">
+                <select
+                  value={inventorySchoolFilter}
+                  onChange={(e) => setInventorySchoolFilter(e.target.value)}
+                  aria-label="Filter stock by school"
+                  className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-[#0B1B42] focus:outline-none"
+                >
+                  <option value="ALL">All 30 Schools</option>
+                  {SCHOOLS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-3">
+                <button
+                  type="button"
+                  onClick={() => setLowStockOnly((prev) => !prev)}
+                  className={`inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors ${
+                    lowStockOnly
+                      ? 'border-amber-400 bg-amber-400 text-[#0B1B42]'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>Low Stock Only ({lowStockCount})</span>
+                </button>
               </div>
             </div>
 
-            <div className="overflow-x-auto rounded-2xl bg-white shadow-xs ring-1 ring-slate-200">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-600">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">SKU / Barcode</th>
-                    <th className="px-4 py-3 font-semibold">School &amp; Item</th>
-                    <th className="px-4 py-3 font-semibold">Size</th>
-                    <th className="px-4 py-3 font-semibold">Price</th>
-                    <th className="px-4 py-3 font-semibold">In Stock</th>
-                    <th className="px-4 py-3 font-semibold text-right">Adjust</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredInventoryAll.map((item) => (
-                    <tr key={item.sku} className="hover:bg-slate-50">
-                      <td className="px-4 py-2.5 font-mono text-[11px]">
-                        <span className="block font-semibold text-slate-900">{item.sku}</span>
-                        <span className="text-slate-500">{item.barcode}</span>
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <span className="block font-semibold text-slate-900">
-                          {item.schoolName} ({item.gender})
-                        </span>
-                        <span className="text-slate-600">{item.itemName}</span>
-                      </td>
-                      <td className="px-4 py-2.5 font-medium text-slate-800">{item.size}</td>
-                      <td className="px-4 py-2.5 font-mono font-semibold tabular-nums">
-                        {formatKes(item.unitPriceKes)}
-                      </td>
-                      <td className="px-4 py-2.5 font-mono font-bold tabular-nums">
-                        <span
-                          className={
-                            item.stockQty <= item.reorderLevel
-                              ? 'text-amber-700'
-                              : 'text-emerald-700'
-                          }
-                        >
-                          {item.stockQty}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleAdjustStock(item.sku, -1)}
-                            className="cursor-pointer rounded border border-slate-200 px-2 py-1 font-mono text-[11px] hover:bg-slate-100"
-                          >
-                            -1
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleAdjustStock(item.sku, 5)}
-                            className="cursor-pointer rounded bg-[#0B1B42] px-2 py-1 font-mono text-[11px] text-white hover:bg-[#162C63]"
-                          >
-                            +5
-                          </button>
+            {filteredInventoryAll.length === 0 ? (
+              <div className="rounded-2xl bg-white p-10 text-center text-xs text-slate-500 ring-1 ring-slate-200">
+                No stock items match your filter.
+              </div>
+            ) : (
+              <>
+                {/* Mobile Stock Cards */}
+                <div className="space-y-3 md:hidden">
+                  {filteredInventoryAll.map((item) => {
+                    const isLow = item.stockQty <= item.reorderLevel;
+                    const isOut = item.stockQty <= 0;
+                    const isEditing = editingSku === item.sku;
+                    const busy = stockBusySku === item.sku;
+
+                    return (
+                      <div
+                        key={item.sku}
+                        className="rounded-2xl bg-white p-4 shadow-xs ring-1 ring-slate-200"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[#1E3A8A]">
+                              {item.schoolName} · {item.gender}
+                            </p>
+                            <h3 className="mt-0.5 font-display text-sm font-semibold text-slate-900">
+                              {item.itemName} — {item.size}
+                            </h3>
+                            <p className="mt-0.5 font-mono text-xs text-slate-500 tabular-nums">
+                              {formatKes(item.unitPriceKes)} · Code {item.barcode.slice(-6)}
+                            </p>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <span className="block text-[10px] font-medium text-slate-500">
+                              In Stock
+                            </span>
+                            <span
+                              className={`font-mono text-xl font-bold tabular-nums ${
+                                isOut
+                                  ? 'text-rose-700'
+                                  : isLow
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                              }`}
+                            >
+                              {item.stockQty}
+                            </span>
+                          </div>
                         </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+
+                        {isEditing ? (
+                          <div className="mt-3 flex items-center gap-2 border-t border-slate-100 pt-3">
+                            <input
+                              type="number"
+                              min={0}
+                              max={9999}
+                              value={editingQtyInput}
+                              onChange={(e) => setEditingQtyInput(e.target.value)}
+                              aria-label="Exact stock count"
+                              className="min-h-11 w-24 rounded-lg border border-slate-300 px-3 font-mono text-sm font-bold text-slate-900 focus:border-[#0B1B42] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleSetExactStock(item.sku)}
+                              className="min-h-11 flex-1 cursor-pointer rounded-lg bg-[#0B1B42] px-3 text-xs font-bold text-white"
+                            >
+                              Save Count
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingSku(null)}
+                              className="min-h-11 cursor-pointer rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-600"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="mt-3 grid grid-cols-4 gap-2 border-t border-slate-100 pt-3">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleAdjustStock(item.sku, -1)}
+                              className="min-h-11 cursor-pointer rounded-xl border border-slate-200 font-mono text-xs font-bold text-slate-800 hover:bg-slate-50"
+                            >
+                              -1
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleAdjustStock(item.sku, 1)}
+                              className="min-h-11 cursor-pointer rounded-xl border border-slate-200 font-mono text-xs font-bold text-slate-800 hover:bg-slate-50"
+                            >
+                              +1
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleAdjustStock(item.sku, 5)}
+                              className="min-h-11 cursor-pointer rounded-xl bg-[#0B1B42] font-mono text-xs font-bold text-white hover:bg-[#162C63]"
+                            >
+                              +5
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingSku(item.sku);
+                                setEditingQtyInput(String(item.stockQty));
+                              }}
+                              className="min-h-11 cursor-pointer rounded-xl bg-amber-400 text-xs font-bold text-[#0B1B42] hover:bg-amber-300"
+                            >
+                              Set
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table View */}
+                <div className="hidden overflow-x-auto rounded-2xl bg-white shadow-xs ring-1 ring-slate-200 md:block">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600">
+                      <tr>
+                        <th className="px-4 py-3 font-semibold">School &amp; Uniform</th>
+                        <th className="px-4 py-3 font-semibold">Size</th>
+                        <th className="px-4 py-3 font-semibold">Price</th>
+                        <th className="px-4 py-3 font-semibold">In Stock</th>
+                        <th className="px-4 py-3 font-semibold">Item Code</th>
+                        <th className="px-4 py-3 font-semibold text-right">Update Stock</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredInventoryAll.map((item) => {
+                        const isEditing = editingSku === item.sku;
+                        const busy = stockBusySku === item.sku;
+                        return (
+                          <tr key={item.sku} className="hover:bg-slate-50">
+                            <td className="px-4 py-2.5">
+                              <span className="block font-semibold text-slate-900">
+                                {item.schoolName} ({item.gender})
+                              </span>
+                              <span className="text-slate-600">{item.itemName}</span>
+                            </td>
+                            <td className="px-4 py-2.5 font-medium text-slate-800">{item.size}</td>
+                            <td className="px-4 py-2.5 font-mono font-semibold tabular-nums">
+                              {formatKes(item.unitPriceKes)}
+                            </td>
+                            <td className="px-4 py-2.5 font-mono font-bold tabular-nums">
+                              <span
+                                className={
+                                  item.stockQty <= 0
+                                    ? 'text-rose-700'
+                                    : item.stockQty <= item.reorderLevel
+                                      ? 'text-amber-700'
+                                      : 'text-emerald-700'
+                                }
+                              >
+                                {item.stockQty}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500">
+                              {item.barcode}
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              {isEditing ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={9999}
+                                    value={editingQtyInput}
+                                    onChange={(e) => setEditingQtyInput(e.target.value)}
+                                    className="w-16 rounded border border-slate-300 px-2 py-1 font-mono text-xs"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleSetExactStock(item.sku)}
+                                    className="cursor-pointer rounded bg-[#0B1B42] px-2.5 py-1 text-[11px] font-bold text-white"
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingSku(null)}
+                                    className="cursor-pointer rounded border border-slate-200 px-2 py-1 text-[11px]"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleAdjustStock(item.sku, -1)}
+                                    className="cursor-pointer rounded border border-slate-200 px-2.5 py-1 font-mono text-[11px] hover:bg-slate-100"
+                                  >
+                                    -1
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleAdjustStock(item.sku, 5)}
+                                    className="cursor-pointer rounded bg-[#0B1B42] px-2.5 py-1 font-mono text-[11px] text-white hover:bg-[#162C63]"
+                                  >
+                                    +5
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingSku(item.sku);
+                                      setEditingQtyInput(String(item.stockQty));
+                                    }}
+                                    className="cursor-pointer rounded bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-[#0B1B42] hover:bg-amber-300"
+                                  >
+                                    Set Count
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </div>
         )}
       </main>
+
+      <OwnerMobileNav
+        active={activeMobileSection}
+        unprintedOrdersCount={unprintedOnlineCount}
+        onSelect={handleMobileNav}
+      />
 
       {receiptModalSale && taxConfig && (
         <ThermalReceipt

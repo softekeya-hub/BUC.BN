@@ -6,10 +6,12 @@ import {
   ChevronDown,
   ChevronRight,
   Eye,
+  FileSpreadsheet,
   MapPin,
   Ruler,
   Search,
   ShoppingBag,
+  Store,
   X,
 } from 'lucide-react';
 import heroStudentsImg from './assets/images/hero_kenyan_students_uniform_1794777524087.jpg';
@@ -65,8 +67,9 @@ interface GenderUniformCardEntry {
 function normalizeRoute(pathname: string, hash = ''): AppRoute {
   if (pathname === '/pos' || pathname.startsWith('/pos/') || hash === '#/pos') return '/pos';
   if (
-    pathname === '/admin/etims' ||
-    pathname.startsWith('/admin/etims/') ||
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/') ||
+    hash === '#/admin' ||
     hash === '#/admin/etims'
   ) {
     return '/admin/etims';
@@ -82,6 +85,7 @@ export default function App() {
     )
   );
   const [staffSession, setStaffSession] = useState<StaffSession | null>(null);
+  const [posTab, setPosTab] = useState<'sale' | 'queue' | 'inventory'>('sale');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
@@ -420,10 +424,10 @@ export default function App() {
         <div className="flex min-h-screen items-center justify-center bg-[#F7F8FA] px-4">
           <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-slate-200">
             <p className="font-display text-base font-semibold text-[#0B1B42]">
-              Checking Owner &amp; Staff Authorization
+              Opening Shop Page...
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Verifying current authentication state before loading terminal...
+              Checking your shop owner login...
             </p>
           </div>
         </div>
@@ -446,12 +450,12 @@ export default function App() {
       return (
         <StaffAuthGate
           areaTitle={
-            route === '/pos' ? 'Banana Hill Walk-In POS Counter' : 'KRA eTIMS & Z-Report Admin'
+            route === '/pos' ? 'Shop Till (Counter Sales)' : 'Daily Sales & KRA Receipts'
           }
           areaSubtitle={
             route === '/pos'
-              ? 'Cashier & Online Order Print Desk'
-              : 'Fiscal Compliance, VSCU Queue & Daily Reconciliation'
+              ? 'Sell uniforms at the counter & print customer receipts'
+              : 'Check cash & M-Pesa totals and KRA tax receipts'
           }
           currentUser={currentUser}
           onAuthenticated={handleStaffAuthenticated}
@@ -464,6 +468,7 @@ export default function App() {
       return (
         <PosTerminalPage
           session={staffSession}
+          initialTab={posTab}
           onLogout={handleStaffLogout}
           onNavigateHome={() => navigateTo('/')}
           onNavigateEtimsAdmin={() => navigateTo('/admin/etims')}
@@ -476,10 +481,17 @@ export default function App() {
         session={staffSession}
         onLogout={handleStaffLogout}
         onNavigateHome={() => navigateTo('/')}
-        onNavigatePos={() => navigateTo('/pos')}
+        onNavigatePos={(tab = 'sale') => {
+          setPosTab(tab);
+          navigateTo('/pos');
+        }}
       />
     );
   }
+
+  const isVerifiedShopOwner = Boolean(
+    currentUser?.emailVerified && currentUser.email === SHOP_ADMIN_EMAIL
+  );
 
   return (
     <div id="top" className="min-h-screen bg-white text-slate-900">
@@ -491,6 +503,38 @@ export default function App() {
         onOpenLedger={() => setLedgerOpen(true)}
         onNavigateRoute={navigateTo}
       />
+
+      {/* Owner-Only Bar: Hidden from all buyers & visitors */}
+      {isVerifiedShopOwner && (
+        <div className="border-b border-amber-300 bg-amber-50">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs sm:px-6 lg:px-8">
+            <span className="truncate font-semibold text-amber-950">
+              Owner Mode · {currentUser?.email}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPosTab('sale');
+                  navigateTo('/pos');
+                }}
+                className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-lg bg-[#0B1B42] px-3 py-1.5 font-semibold text-white hover:bg-[#162C63]"
+              >
+                <Store className="h-3.5 w-3.5 text-amber-400" />
+                <span>Shop Till &amp; Stock</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo('/admin/etims')}
+                className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 font-bold text-[#0B1B42] hover:bg-amber-300"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span>Sales &amp; KRA</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <main>
         {/* 1. Editorial Split Hero & Instant School Finder */}
@@ -508,8 +552,8 @@ export default function App() {
                 </h1>
 
                 <p className="mt-4 max-w-xl text-base leading-relaxed text-slate-600">
-                  Browse tailored Boys and Girls uniform sets, inspect Front, Side, and Back garment
-                  angles, and pay seamlessly via M-Pesa Express or WhatsApp.
+                  Pick your child&apos;s school below, choose their size, and pay easily with M-Pesa
+                  or WhatsApp.
                 </p>
 
                 {/* Elevated Predictive Search Command Bar */}
@@ -531,7 +575,7 @@ export default function App() {
                         setSearchQuery(e.target.value);
                         setSearchFocused(true);
                       }}
-                      placeholder="Search school name (e.g. Karuri High, Chief Koinange, Chantilly...)"
+                      placeholder="Type your child's school name (e.g. Karuri High, Chief Koinange...)"
                       className="w-full rounded-xl border border-slate-300 bg-[#F9FAFB] py-4 pl-12 pr-11 text-sm text-slate-900 shadow-xs transition-all placeholder:text-slate-400 focus:border-[#0B1B42] focus:bg-white focus:ring-3 focus:ring-[#0B1B42]/10 focus:outline-none"
                     />
                     {searchQuery && (
@@ -558,7 +602,7 @@ export default function App() {
                           >
                             +254 703 919406
                           </a>{' '}
-                          for custom school tailoring.
+                          and we will help you.
                         </div>
                       ) : (
                         <ul className="divide-y divide-slate-100">
@@ -587,7 +631,7 @@ export default function App() {
                                   </div>
                                 </div>
                                 <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#1E3A8A]">
-                                  Open Kit <ChevronRight className="h-3.5 w-3.5" />
+                                  Pick Sizes <ChevronRight className="h-3.5 w-3.5" />
                                 </span>
                               </button>
                             </li>
@@ -598,9 +642,9 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Filter Controls */}
+                {/* Filter Controls (horizontally scrollable on mobile for compact above-the-fold) */}
                 <div
-                  className="mt-5 flex flex-wrap gap-2"
+                  className="mt-5 flex gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0"
                   role="group"
                   aria-label="Filter schools"
                 >
@@ -611,7 +655,7 @@ export default function App() {
                         key={pill}
                         type="button"
                         onClick={() => handleSelectFilter(pill)}
-                        className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-150 whitespace-nowrap shrink-0 ${
+                        className={`min-h-10 cursor-pointer rounded-lg px-3.5 py-1.5 text-xs font-medium transition-all duration-150 whitespace-nowrap shrink-0 ${
                           isActive
                             ? 'bg-[#0B1B42] text-white shadow-xs'
                             : 'border border-slate-200 bg-white text-slate-600 hover:border-[#0B1B42] hover:text-[#0B1B42]'
@@ -631,14 +675,14 @@ export default function App() {
                     className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-[#0B1B42] hover:underline"
                   >
                     <Ruler className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
-                    <span>Size Guide &amp; Room to Grow Calculator</span>
+                    <span>Not sure of the size? Tap for Size Help</span>
                   </button>
                   <span aria-hidden="true" className="text-slate-300">
                     ·
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <MapPin className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                    Same-day Ruaka, Muchatha &amp; Ndenderu Boda (KES 250)
+                    Same-day Boda delivery (KES 250)
                   </span>
                 </div>
               </div>
@@ -657,8 +701,8 @@ export default function App() {
                       Dressing To Inspire Success
                     </p>
                     <p className="mt-1 font-display text-lg font-medium leading-snug">
-                      Verified official fabrics &amp; shades for Karuri High, Chief Koinange,
-                      Loreto Limuru &amp; 27 local schools.
+                      Correct school colours &amp; fabrics for Karuri High, Chief Koinange, Loreto
+                      Limuru &amp; 27 local schools.
                     </p>
                   </div>
                 </div>
@@ -672,31 +716,31 @@ export default function App() {
                   30+ Schools
                 </p>
                 <p className="mt-0.5 text-xs text-slate-600">
-                  CBC Primary, Junior &amp; High Schools across Kiambu
+                  Primary, Junior &amp; High Schools across Kiambu
                 </p>
               </div>
               <div className="pb-4 pl-4 sm:px-6 sm:pb-0">
                 <p className="font-mono text-xl font-semibold text-[#0B1B42] tabular-nums sm:text-2xl">
-                  3-Angle View
+                  All Sides
                 </p>
                 <p className="mt-0.5 text-xs text-slate-600">
-                  Inspect Front, Side Profile &amp; Back pleats before ordering
+                  See Front, Side &amp; Back photos before buying
                 </p>
               </div>
               <div className="pt-4 pr-4 sm:px-6 sm:pt-0">
                 <p className="font-mono text-xl font-semibold text-[#0B1B42] tabular-nums sm:text-2xl">
-                  2-Hr Pickup
+                  Ready in 2 Hrs
                 </p>
                 <p className="mt-0.5 text-xs text-slate-600">
-                  Free packing at our Banana Hill shopfront or KES 250 boda
+                  Free pickup at Banana Hill shop or KES 250 boda
                 </p>
               </div>
               <div className="pt-4 pl-4 sm:pl-6 sm:pt-0">
                 <p className="font-mono text-xl font-semibold text-[#0B1B42] tabular-nums sm:text-2xl">
-                  M-Pesa STK
+                  Easy M-Pesa
                 </p>
                 <p className="mt-0.5 text-xs text-slate-600">
-                  Instant PIN checkout with verified receipt ledger
+                  Pay on your phone &amp; get an instant receipt
                 </p>
               </div>
             </div>
@@ -838,15 +882,15 @@ export default function App() {
             <div className="mb-8 flex flex-col justify-between gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-end">
               <div>
                 <p className="text-xs font-semibold tracking-wide text-[#1E3A8A]">
-                  Verified Kiambu School Directory
+                  30 Kiambu Schools
                 </p>
                 <h2 className="mt-1 font-display text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
                   {activeFilter === 'All Schools'
-                    ? 'Boys & Girls Uniforms by School'
+                    ? 'Choose Your School & Uniform'
                     : activeFilter}
                 </h2>
                 <p className="mt-1.5 text-xs text-slate-600 sm:text-sm">
-                  Showing{' '}
+                  Tap any school card below to pick sizes and add to your bag. Showing{' '}
                   <span className="font-mono font-semibold text-slate-900 tabular-nums">
                     {visibleUniformCards.length}
                   </span>{' '}
@@ -854,7 +898,7 @@ export default function App() {
                   <span className="font-mono font-semibold text-slate-900 tabular-nums">
                     {uniformCards.length}
                   </span>{' '}
-                  verified {uniformCards.length === 1 ? 'uniform kit' : 'uniform kits'} across{' '}
+                  uniform sets across{' '}
                   <span className="font-mono font-semibold text-slate-900 tabular-nums">
                     {filteredSchools.length}
                   </span>{' '}
@@ -989,7 +1033,7 @@ export default function App() {
                               className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-white/92 px-2.5 py-1 text-[11px] font-semibold text-slate-900 shadow-xs transition-colors hover:bg-white"
                             >
                               <Eye className="h-3 w-3 text-[#0B1B42]" aria-hidden="true" />
-                              <span>3-View</span>
+                              <span>Photos</span>
                             </button>
                           </div>
                         </div>
@@ -1002,7 +1046,7 @@ export default function App() {
                               <span aria-hidden="true">·</span> {school.level}
                             </p>
                             <h3 className="mt-1.5 font-display text-lg font-semibold leading-snug text-slate-900">
-                              {school.name} — {gender} Kit
+                              {school.name} — {gender}
                             </h3>
                             <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-600">
                               Includes {itemsSummary} ({itemCount} pieces).
@@ -1011,7 +1055,7 @@ export default function App() {
 
                           <div className="mt-5 flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
                             <div>
-                              <span className="block text-[11px] text-slate-500">Complete Kit</span>
+                              <span className="block text-[11px] text-slate-500">Full Set</span>
                               <span className="font-mono text-base font-semibold text-slate-950 tabular-nums">
                                 {formatKes(kitTotalKes)}
                               </span>
@@ -1026,7 +1070,7 @@ export default function App() {
                                   : 'bg-amber-400 text-[#0B1B42] hover:bg-amber-300'
                               }`}
                             >
-                              <span>Select {gender} Sizes</span>
+                              <span>Pick Sizes</span>
                               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                           </div>
@@ -1069,22 +1113,21 @@ export default function App() {
             <div className="grid items-start gap-10 lg:grid-cols-12 lg:gap-12">
               <div className="lg:col-span-5">
                 <p className="text-xs font-semibold tracking-wide text-amber-300">
-                  Front <span aria-hidden="true">·</span> Side Profile{' '}
-                  <span aria-hidden="true">·</span> Back View
+                  Front <span aria-hidden="true">·</span> Side{' '}
+                  <span aria-hidden="true">·</span> Back
                 </p>
                 <h2 className="mt-2 font-display text-3xl font-semibold leading-[1.12] tracking-tight text-white [text-wrap:balance] sm:text-4xl">
-                  Inspect Every Seam &amp; Pleat Before You Order
+                  See Every Side Before Buying
                 </h2>
                 <p className="mt-4 text-sm leading-relaxed text-slate-300">
-                  Switch seamlessly between Front View, Side Profile, and Back View to inspect
-                  collar construction, skirt knife-pleats, blazer back vents, and shoe sole profiles
-                  for any school in our Banana Hill catalog.
+                  Pick any school below to look at the front, side, and back of the uniform before
+                  you order.
                 </p>
 
                 <div className="mt-7 space-y-4 rounded-2xl border border-white/12 bg-white/[0.04] p-5">
                   <label className="block text-xs">
                     <span className="mb-2 block font-semibold text-slate-200">
-                      Preview School Colours &amp; Tailoring
+                      Pick a School
                     </span>
                     <select
                       value={spotlightSchool.id}
@@ -1116,7 +1159,7 @@ export default function App() {
                               : 'text-slate-300 hover:text-white'
                           }`}
                         >
-                          {g} Kit
+                          {g}
                         </button>
                       ))}
                     </div>
@@ -1129,7 +1172,7 @@ export default function App() {
                       className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-3 text-xs font-bold text-[#0B1B42] transition-colors hover:bg-amber-300"
                     >
                       <ShoppingBag className="h-4 w-4" />
-                      <span>Configure {spotlightSchool.name} Kit</span>
+                      <span>Pick Sizes for {spotlightSchool.name}</span>
                     </button>
                   </div>
                 </div>
@@ -1186,7 +1229,7 @@ export default function App() {
               onClick={() => setLedgerOpen(true)}
               className="cursor-pointer font-semibold text-amber-300 hover:underline"
             >
-              M-Pesa Ledger
+              My Orders &amp; Receipts
             </button>
           </div>
         </div>
@@ -1194,18 +1237,20 @@ export default function App() {
 
       {/* Toast Notification when Kit added */}
       {toastMsg && (
-        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-xl border border-white/10 bg-[#0B1B42] px-4 py-3 text-xs text-white shadow-2xl">
-          <Check className="h-4 w-4 shrink-0 text-emerald-400" />
-          <span>{toastMsg}</span>
+        <div className="fixed inset-x-4 bottom-4 z-50 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0B1B42] px-4 py-3 text-xs text-white shadow-2xl sm:left-auto sm:right-4">
+          <div className="flex items-center gap-2.5">
+            <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>{toastMsg}</span>
+          </div>
           <button
             type="button"
             onClick={() => {
               setToastMsg(null);
               setCartOpen(true);
             }}
-            className="cursor-pointer rounded-md bg-amber-400 px-3 py-1 font-bold text-[#0B1B42] hover:bg-amber-300 whitespace-nowrap"
+            className="min-h-9 cursor-pointer rounded-md bg-amber-400 px-3 py-1 font-bold text-[#0B1B42] hover:bg-amber-300 whitespace-nowrap"
           >
-            Checkout
+            Pay Now
           </button>
         </div>
       )}

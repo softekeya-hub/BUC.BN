@@ -18,10 +18,12 @@ import {
   getShopTaxConfig,
   issueStaffSessionToken,
   retryEtimsSale,
+  setInventoryStock,
   STAFF_ADMIN_EMAIL,
   syncAllPendingEtimsSales,
   updateOnlinePackingAndPrint,
   updateShopTaxObligation,
+  updateStaffPasscodeByOwner,
   verifyFirebaseStaffIdToken,
   verifyFirebaseUserIdToken,
   verifyStaffPasscode,
@@ -845,6 +847,25 @@ async function startServer() {
     res.json({ ok: true, staff: req.staff });
   });
 
+  app.post('/api/pos/auth/change-passcode', requireStaffAuth, (req: StaffRequest, res) => {
+    if (req.staff?.authMethod !== 'google_firebase') {
+      res.status(403).json({
+        error: 'Only the Shop Owner signed in with Google can set or change the Cashier PIN.',
+      });
+      return;
+    }
+    const { newPasscode } = req.body as { newPasscode?: string };
+    const result = updateStaffPasscodeByOwner(
+      String(newPasscode || ''),
+      req.staff.name || req.staff.email
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, message: 'Cashier Shop PIN updated.' });
+  });
+
   // ==========================================
   // Unified Inventory & Walk-In POS Endpoints (Staff-Protected)
   // ==========================================
@@ -867,12 +888,24 @@ async function startServer() {
   });
 
   app.post('/api/pos/inventory/adjust', requireStaffAuth, (req, res) => {
-    const { sku, delta } = req.body as { sku?: string; delta?: number };
-    if (!sku || typeof delta !== 'number' || !Number.isFinite(delta)) {
-      res.status(400).json({ error: 'Valid sku and numeric delta are required.' });
+    const { sku, delta, exactQty } = req.body as {
+      sku?: string;
+      delta?: number;
+      exactQty?: number;
+    };
+    if (!sku) {
+      res.status(400).json({ error: 'Valid sku is required.' });
       return;
     }
-    const updated = adjustInventoryStock(sku, delta);
+    let updated = null;
+    if (typeof exactQty === 'number' && Number.isFinite(exactQty)) {
+      updated = setInventoryStock(sku, exactQty);
+    } else if (typeof delta === 'number' && Number.isFinite(delta)) {
+      updated = adjustInventoryStock(sku, delta);
+    } else {
+      res.status(400).json({ error: 'Provide either exactQty or numeric delta.' });
+      return;
+    }
     if (!updated) {
       res.status(404).json({ error: 'SKU not found.' });
       return;
